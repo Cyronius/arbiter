@@ -348,6 +348,16 @@ def install(args):
                 done.append(f"installed the OpenCode plugin in {target} (no OpenCode config file was changed)")
             except (OSError, RuntimeError) as error:
                 done.append(f"skipped the OpenCode plugin: {error}")
+    if not getattr(args, "no_bar_icon", False):
+        from . import omarchy
+        if omarchy.present():
+            try:
+                target, fresh = omarchy.install_plugin()
+                # Only a first install touches the bar: afterwards its place there is the user's to choose.
+                where = "" if not fresh else " and put it on the bar" if omarchy.place() else f"; add it with `omarchy bar put {omarchy.PLUGIN_ID}`"
+                done.append(f"installed the Omarchy bar icon in {target}{where}")
+            except (OSError, RuntimeError) as error:
+                done.append(f"skipped the Omarchy bar icon: {error}")
     if not args.no_skills:
         for root in skill_roots():
             if root.parent.exists():
@@ -378,6 +388,9 @@ def uninstall(args):
         removed = opencode.remove_plugin()
         if removed:
             done.append(f"removed the OpenCode plugin from {removed}")
+    from . import omarchy
+    if omarchy.present() and (removed := omarchy.remove_plugin()):
+        done.append(f"removed the Omarchy bar icon from {removed}")
     for root in skill_roots():
         if (root / "arbiter" / "SKILL.md").exists():
             shutil.rmtree(root / "arbiter")

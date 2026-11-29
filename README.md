@@ -38,11 +38,12 @@ This:
 - installs and starts the `arbiter.service` systemd user service (the daemon);
 - adds hooks to `~/.claude/settings.json` and `~/.codex/hooks.json`, so **every existing Claude Code and Codex session** attaches to Arbiter (see below). Existing hook entries are kept, and a timestamped backup is written first;
 - installs an `arbiter` skill for Claude Code (`~/.claude/skills`) and Codex (`~/.codex/skills`);
+- on Omarchy, adds a pair of scales to the bar, beside the agents icon. A click brings up the board: it focuses the board's window when one is open, and otherwise opens the board as a web app with a one-time sign-in link. The icon is a shell plugin copied to `~/.config/omarchy/plugins/arbiter.board/`. Move it with `omarchy bar move arbiter.board`; a later `arbiter install` leaves its place alone;
 - when `opencode` is installed, copies Arbiter's OpenCode plugin to `plugins/arbiter/` in OpenCode's config directory. OpenCode loads plugin directories from there by itself, so no OpenCode config file is read or changed. `arbiter uninstall` removes that directory.
 
-Codex skips hooks it has not been told to trust: approve them once with `/hooks` in Codex, and again after an upgrade that changes a hook's timeout. Sessions pick up new hooks when they start or resume. `arbiter install --no-service`, `--no-hooks` and `--no-skills` skip parts; `arbiter uninstall` removes all of it again (state and config stay).
+Codex skips hooks it has not been told to trust: approve them once with `/hooks` in Codex, and again after an upgrade that changes a hook's timeout. Sessions pick up new hooks when they start or resume. `arbiter install --no-service`, `--no-hooks`, `--no-skills` and `--no-bar-icon` skip parts; `arbiter uninstall` removes all of it again (state and config stay).
 
-Open [the board](http://127.0.0.1:7483/) and sign in with the Linux account that runs Arbiter. On Omarchy, Arbiter verifies the password through Linux PAM. The browser keeps an HttpOnly session cookie. `arbiter open` also opens the board using a one-time link. To run the daemon in a terminal instead of the service: `arbiter serve`.
+Open [the board](http://127.0.0.1:7483/) and sign in with the Linux account that runs Arbiter. On Omarchy, Arbiter verifies the password through Linux PAM. The browser keeps an HttpOnly session cookie. `arbiter open` also opens the board using a one-time link, and `arbiter open --no-browser` only prints the link. To run the daemon in a terminal instead of the service: `arbiter serve`.
 
 Use **Grouping** in Sessions to switch between the flat list, Roster by provider, and Flow by state. Keyword search and quick filters work with every grouping. **Resource wait** selects sessions with queued reservations. **Needs approval** selects sessions with pending approvals, and hooked sessions waiting on a permission prompt or input dialog in their own terminal.
 

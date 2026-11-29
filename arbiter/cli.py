@@ -42,8 +42,10 @@ def parser():
     i.add_argument("--no-service", action="store_true", help="Skip the background daemon and automatic startup")
     i.add_argument("--no-hooks", action="store_true", help="Do not install Claude Code and Codex hooks")
     i.add_argument("--no-skills", action="store_true", help="Do not install the arbiter skill")
+    i.add_argument("--no-bar-icon", action="store_true", help="Do not add the Arbiter icon to the Omarchy bar")
     sub.add_parser("uninstall", help="Remove what `arbiter install` added (keeps state and config)")
-    sub.add_parser("open", help="Open the browser board with a fresh one-time link")
+    o = sub.add_parser("open", help="Open the browser board with a fresh one-time link")
+    o.add_argument("--no-browser", action="store_true", help="Print the link without opening a browser")
     sub.add_parser("tray", help="Show the notification-area icon for an existing daemon (Windows)")
     st = sub.add_parser("status", help="Who holds what, until when, and who waits")
     st.add_argument("--json", action="store_true", help="Print the full state as JSON")
@@ -276,10 +278,11 @@ def dispatch(args, command_argv):
         from .terminal import run
         return run(client, command, args.session)
     if command == "open":
-        import webbrowser
         link = client.board_link()
         print(link)
-        webbrowser.open(link)
+        if not args.no_browser:
+            import webbrowser
+            webbrowser.open(link)
         return
     if command is None or command == "status":
         state = client.snapshot()

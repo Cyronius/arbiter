@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "arbiter.board",
+  "name": "Arbiter",
+  "version": "1.0.0",
+  "author": "Arbiter",
+  "description": "A pair of scales in the bar that brings up the Arbiter board",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Arbiter",
+    "description": "Brings up the Arbiter board",
+    "category": "AI",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

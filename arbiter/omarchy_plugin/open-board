@@ -1,0 +1,26 @@
+#!/bin/bash
+
+# Bring up the Arbiter board: focus its window when one is open, otherwise open
+# it as a web app with a fresh one-time sign-in link.
+
+# A web app's window class is built from the address it was opened at, and the
+# board's page is titled "Arbiter" ("Sign in to Arbiter" when signed out).
+window=$(hyprctl clients -j 2>/dev/null | jq -r '
+  .[] | select((.class | test("-(127\\.0\\.0\\.1|localhost)__-")) and (.title | test("Arbiter$"))) | .address' | head -n1)
+
+if [[ -n $window ]]; then
+  hyprctl dispatch "hl.dsp.focus({ window = \"address:$window\" })" >/dev/null 2>&1 ||
+    hyprctl dispatch focuswindow "address:$window" >/dev/null 2>&1
+  exit 0
+fi
+
+arbiter=$(command -v arbiter || echo "$HOME/.local/bin/arbiter")
+link=$("$arbiter" open --no-browser 2>/dev/null | head -n1)
+
+if [[ $link != http://* && $link != https://* ]]; then
+  scales=$'\xef\x89\x8e' # the bar icon's glyph, U+F24E
+  omarchy-notification-send -u critical -g "$scales" "Arbiter is not running" "Start it with: systemctl --user start arbiter"
+  exit 1
+fi
+
+exec omarchy-launch-webapp "$link"

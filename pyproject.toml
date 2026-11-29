@@ -15,7 +15,7 @@ license-files = ["LICENSE"]
 arbiter = "arbiter.cli:main"
 
 [tool.setuptools.package-data]
-arbiter = ["static/*", "opencode_plugin/*"]
+arbiter = ["static/*", "opencode_plugin/*", "omarchy_plugin/*"]
 
 [tool.setuptools.packages.find]
 include = ["arbiter*"]
