@@ -9,7 +9,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import gaia
+from . import bindings, gaia, opencode
 
 CONVERSATION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 PAGE_BYTES = 2 * 1024 * 1024
@@ -17,8 +17,9 @@ PAGE_MESSAGES = 50
 
 
 def valid_id(value, provider=None):
-    pattern = gaia.SESSION_ID if provider == "gaia" else CONVERSATION_ID
-    return isinstance(value, str) and pattern.fullmatch(value) is not None
+    if provider is None:
+        return any(bindings.valid_id(value, vendor) for vendor in bindings.vendors())
+    return bindings.valid_id(value, provider)
 
 
 def transcript_paths(provider, conversation_id):
@@ -89,7 +90,9 @@ def tool_call(name, args):
     detail = next((args[key] for key in ("cmd", "command", "file_path", "path", "pattern", "query")
                    if isinstance(args.get(key), str)), "") if isinstance(args, dict) else ""
     labels = {"exec_command": "Run command", "Bash": "Run command", "Read": "Read file", "Write": "Write file",
-              "Edit": "Edit file", "Grep": "Search files", "apply_patch": "Apply patch"}
+              "Edit": "Edit file", "Grep": "Search files", "apply_patch": "Apply patch",
+              "shell": "Run command", "read": "Read file", "write": "Write file", "edit": "Edit file",
+              "grep": "Search files", "glob": "Find files", "patch": "Apply patch"}
     return [{"role": "activity", "text": labels.get(name.rsplit(".", 1)[-1], name), **({"detail": detail[:4000]} if detail else {})}]
 
 
@@ -206,12 +209,17 @@ def open_transcript(provider, conversation_id):
 def can_resume(provider, guid):
     if provider == "gaia":
         return valid_id(guid, provider) and gaia.has_history(guid)
+    if provider == "opencode":
+        return opencode_session(guid) is not None
     with open_transcript(provider, guid) as file:
         return file is not None
 
 
 def initial_cwd(provider, guid):
     """Recover an old relative --cwd from the matching provider's session metadata."""
+    if provider == "opencode":
+        session = opencode_session(guid)
+        return session["directory"] if session and os.path.isabs(session["directory"] or "") else None
     with open_transcript(provider, guid) as file:
         if file is None:
             return None
@@ -273,6 +281,93 @@ def gaia_history_page(guid, before):
     return {"messages": list(reversed(result)), "before": None}
 
 
+@contextmanager
+def opencode_db():
+    """OpenCode's session database, opened read-only, or None. Its schema is OpenCode's own and may change."""
+    path = opencode.db_path()
+    if path.is_symlink() or not path.is_file():
+        yield None
+        return
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        yield db
+
+
+def opencode_session(session_id):
+    if not valid_id(session_id, "opencode"):
+        return None
+    try:
+        with opencode_db() as db:
+            row = db and db.execute("SELECT directory, title FROM session_v2 WHERE id=?", (session_id,)).fetchone()
+    except (OSError, sqlite3.Error):
+        return None
+    return {"directory": row[0], "title": row[1]} if row else None
+
+
+def opencode_page(session_id, before):
+    if not valid_id(session_id, "opencode"):
+        return None
+    limit = before if before is not None else 2**63 - 1
+    with opencode_db() as db:
+        if db is None or not db.execute("SELECT 1 FROM session_v2 WHERE id=?", (session_id,)).fetchone():
+            return None
+        rows = db.execute("SELECT id, type, seq, CASE WHEN length(CAST(data AS blob)) <= ? THEN data END FROM session_message "
+                          "WHERE session_id=? AND seq<? AND type IN ('user', 'assistant') ORDER BY seq DESC LIMIT 200",
+                          (PAGE_BYTES, session_id, limit)).fetchall()
+        result, oldest = [], None
+        for message_id, kind, seq, raw in rows:
+            if oldest is not None and len(result) >= PAGE_MESSAGES:
+                return {"messages": list(reversed(result)), "before": oldest}
+            oldest = seq
+            entries = []
+            try:
+                data = json.loads(raw) if raw is not None else {}
+            except (TypeError, ValueError, RecursionError):
+                continue
+            if kind == "user":
+                entries.extend(chat_message("user", data.get("text") if isinstance(data, dict) else None))
+            else:
+                parts = db.execute("SELECT type, CASE WHEN length(CAST(data AS blob)) <= ? THEN data END FROM session_part "
+                                   "WHERE message_id=? ORDER BY ordinal", (PAGE_BYTES, message_id))
+                for part_kind, part_raw in parts:
+                    try:
+                        part = json.loads(part_raw) if part_raw is not None else {}
+                    except (TypeError, ValueError, RecursionError):
+                        continue
+                    if not isinstance(part, dict):
+                        continue
+                    if part_kind == "text":
+                        entries.extend(chat_message("assistant", part.get("text")))
+                    elif part_kind == "tool":
+                        state = part.get("state") if isinstance(part.get("state"), dict) else {}
+                        entries.extend(tool_call(part.get("name"), state.get("input")))
+            result.extend(reversed(entries))
+    return {"messages": list(reversed(result)), "before": oldest if len(rows) == 200 else None}
+
+
+def opencode_sample(session_id):
+    """The last measured prompt size and the title of an OpenCode session."""
+    path = opencode.db_path()
+    with opencode_db() as db:
+        if db is None:
+            return None
+        row = db.execute("SELECT title FROM session_v2 WHERE id=?", (session_id,)).fetchone()
+        if not row:
+            return None
+        usage = None
+        # The newest reply that reached the model; one that failed before sending counts nothing.
+        for (raw,) in db.execute("SELECT data FROM session_message WHERE session_id=? AND type='assistant' ORDER BY seq DESC LIMIT 8", (session_id,)):
+            try:
+                tokens = json.loads(raw).get("tokens")
+            except (TypeError, ValueError, AttributeError):
+                continue
+            cache = tokens.get("cache") if isinstance(tokens, dict) and isinstance(tokens.get("cache"), dict) else {}
+            counts = (tokens.get("input"), cache.get("read", 0), cache.get("write", 0)) if isinstance(tokens, dict) else (None,)
+            if all(token_count(n) for n in counts) and sum(counts):
+                usage = {"input_tokens": sum(counts)}
+                break
+        return ContextSample(os.stat(path), 0, usage, {"custom": row[0]} if isinstance(row[0], str) and row[0] else None)
+
+
 def conversation(provider, conversation_id, before=None):
     try:
         with open_transcript(provider, conversation_id) as file:
@@ -280,6 +375,8 @@ def conversation(provider, conversation_id, before=None):
                 return read_page(file, provider, before)
         if provider == "gaia":
             return gaia_history_page(conversation_id, before)
+        if provider == "opencode":
+            return opencode_page(conversation_id, before)
     except (OSError, sqlite3.Error):
         return None
 
@@ -380,6 +477,11 @@ def codex_title(conversation_id):
 
 def sample_context(provider, conversation_id, previous=None):
     """Read new complete records, bounding work on first observation or after a large append."""
+    if provider == "opencode":
+        try:
+            return opencode_sample(conversation_id) if valid_id(conversation_id, provider) else None
+        except sqlite3.Error:
+            return None
     with open_transcript(provider, conversation_id) as file:
         if file is None:
             return None

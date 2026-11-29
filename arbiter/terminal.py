@@ -7,6 +7,8 @@ import sys
 import threading
 from pathlib import Path
 
+from . import bindings
+
 
 def open_window(command, sid):
     launcher = shutil.which("xdg-terminal-exec")
@@ -33,11 +35,11 @@ def run(client, command, sid):
         provider = child["kind"]
         try:
             os.chdir(child["cwd"])
-            argv = [provider, "resume" if provider == "codex" else "--resume", child["external_id"]]
+            argv = [word.format(id=child["external_id"]) for word in bindings.manifest(provider, "attached").resume]
             env = os.environ.copy()
             for key in ("ARBITER_SESSION", "ARBITER_JOB", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_PID"):
                 env.pop(key, None)
-            os.execvpe(provider, argv, env)
+            os.execvpe(argv[0], argv, env)
         except OSError:
             client.action("finish", session=child["id"], failed=True, safe=True, status="Terminal launch failed")
             raise

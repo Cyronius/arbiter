@@ -113,6 +113,11 @@ def entry() -> Path:
     return Path(found).resolve()
 
 
+def entry_script() -> Path:
+    """The Python file that starts Arbiter's MCP server, for a client that launches it with an interpreter."""
+    return Path(__file__).resolve().with_name("entry.py")
+
+
 def hook_command(provider: str) -> str:
     if WINDOWS:
         # The command also runs in Codex versions that launch hooks through cmd.exe.
@@ -168,12 +173,14 @@ def table(provider: str) -> dict:
     return {
         "SessionStart": group(15),
         "UserPromptSubmit": group(15),
-        "PreToolUse": group(300, shell_matcher),
+        # Questions the agent puts to its user go to Arbiter, which may answer them (Claude Code only).
+        "PreToolUse": group(300, shell_matcher) + (group(600, "AskUserQuestion|ExitPlanMode") if provider == "claude" else []),
         "PostToolUse": group(15, "*"),
         "Stop": group(15),
-        # Advisory "needs you" state; kept short so a slow daemon never delays the dialog.
-        "PermissionRequest": group(5, "*"),
-        **({"Notification": group(5)} if provider == "claude" else {}),
+        # The hook gives the daemon three seconds to say whether Arbiter will answer this prompt. Only
+        # then does it hold the prompt, for as long as the answer policy allows.
+        "PermissionRequest": group(600, "*"),
+        **({"Notification": group(5), "Elicitation": group(600)} if provider == "claude" else {}),
         # Codex caps SessionEnd hooks at 3 seconds.
         "SessionEnd": group(10 if provider == "claude" else 3),
     }
@@ -333,6 +340,14 @@ def install(args):
             saved = set_hooks(codex / "hooks.json", "codex")
             done.append(f"added Codex hooks to {codex / 'hooks.json'}" + (f" (backup {saved})" if saved else "") +
                         "; approve them once in Codex with /hooks (Codex skips untrusted hooks)")
+        if shutil.which("opencode"):
+            from . import opencode
+            from .client import state_dir
+            try:
+                target = opencode.install_plugin(entry_script(), state_dir())
+                done.append(f"installed the OpenCode plugin in {target} (no OpenCode config file was changed)")
+            except (OSError, RuntimeError) as error:
+                done.append(f"skipped the OpenCode plugin: {error}")
     if not args.no_skills:
         for root in skill_roots():
             if root.parent.exists():
@@ -358,6 +373,11 @@ def uninstall(args):
     for path in (claude / "settings.json", Path(os.environ.get("CODEX_HOME", HOME / ".codex")) / "hooks.json"):
         if set_hooks(path, None) is not None:
             done.append(f"removed Arbiter hooks from {path}")
+    if shutil.which("opencode"):
+        from . import opencode
+        removed = opencode.remove_plugin()
+        if removed:
+            done.append(f"removed the OpenCode plugin from {removed}")
     for root in skill_roots():
         if (root / "arbiter" / "SKILL.md").exists():
             shutil.rmtree(root / "arbiter")

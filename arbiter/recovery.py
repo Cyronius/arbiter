@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import transcripts
+from . import bindings, transcripts
 from .launch import isolated_options
 
 DELAYS = (30, 120)
@@ -31,8 +31,8 @@ def unavailable(store, s, *, inspect_files=True, terminal=False):
     if s["kind"] == "job":
         if not s.get("recorded"):
             return "No launch record. The display label cannot replay a command."
-    elif s["kind"] in {"claude", "codex", "gaia"}:
-        if not terminal and not {"resume-thread", "resume-session"}.intersection(s["capabilities"]):
+    elif s["kind"] in bindings.vendors():
+        if not terminal and "session.resume" not in s["capabilities"]:
             return "This conversation has no managed adapter registration."
         guid = s.get("external_id")
         if not transcripts.valid_id(guid, s["kind"]):

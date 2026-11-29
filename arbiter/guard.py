@@ -91,3 +91,8 @@ def wrapped(command: str) -> bool:
 def matched(command: str, patterns: dict) -> list[str]:
     """Configured resources whose `match` pattern this command fits."""
     return sorted(name for name, pattern in patterns.items() if pattern.search(command))
+
+
+def answers_approval(command: str) -> bool:
+    """`arbiter approve|decline|answer`: an agent's shell must not answer the prompts its own session raised."""
+    return any(len(w) > 1 and self_gated(w) and w[1] in {"approve", "decline", "answer"} for w in segments(command))

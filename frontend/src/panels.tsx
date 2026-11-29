@@ -1,7 +1,7 @@
 import {useState, type ReactNode} from 'react';
 import {ActionIcon} from './action-icon';
 import {groupings, type Grouping} from './grouping';
-import {clock, confirmationResponse, describe, number, terminal, type Approval, type BoardState, type Message, type Reservation, type Session} from './model';
+import {clock, describe, number, terminal, type Approval, type BoardState, type FormValue, type Message, type PromptField, type Reservation, type Session} from './model';
 
 type Run = (operation: string, data: object, key: string) => void;
 type Name = (id?: string) => string;
@@ -32,12 +32,15 @@ function stateLabel(state: string) {
   return stateLabels[state] ?? state.charAt(0).toUpperCase() + state.slice(1);
 }
 
-function SessionRow({session, name, reservations, conversation, compose, inspect, run, busy, states, latest, queueReason}: {
-  latest?: Session; queueReason?: string; session: Session; name: Name; reservations: Reservation[]; conversation: boolean;
+function SessionRow({session, name, reservations, conversation, compose, inspect, run, busy, states, latest, queueReason, boardAnswers}: {
+  latest?: Session; queueReason?: string; session: Session; name: Name; reservations: Reservation[]; conversation: boolean; boardAnswers: boolean;
   compose: (id: string) => void; inspect: (session: Session) => void; run: Run; busy: boolean; states: string[];
 }) {
   const resume = ['paused', 'draining'].includes(session.state);
-  const canInspect = conversation && session.external_id && ['claude', 'codex', 'gaia'].includes(session.provider ?? '');
+  const canInspect = conversation && session.external_id && session.capabilities?.some(capability => capability.startsWith('transcript.'));
+  // A hook holds its vendor's prompt while it waits, so a person answers on the board only when asked to.
+  const heldByHook = !terminal(session) && session.capabilities?.includes('session.attach') && !session.capabilities.includes('transport.plugin-rpc');
+  const answersHere = session.answers?.board ?? boardAnswers;
   const recoveryLabel = session.kind === 'job' ? 'Rerun command' : 'Resume conversation';
   const canRecover = conversation && session.recovery_reason === null && !session.successor;
   function recover() {
@@ -78,14 +81,17 @@ function SessionRow({session, name, reservations, conversation, compose, inspect
         {reservation.stale_at && !session.pid ? ` · stale at ${clock(reservation.stale_at)}` : ''}
       </p>)}
     </div>
-    {(canInspect || canRecover || conversation && session.terminal_action || !terminal(session) || session.retry_at) && <div className="session-actions" role="group" aria-label={`Actions for ${session.name}`}>
+    {(canInspect || canRecover || heldByHook || conversation && session.terminal_action || !terminal(session) || session.retry_at) && <div className="session-actions" role="group" aria-label={`Actions for ${session.name}`}>
       {conversation && session.terminal_action && <button disabled={busy} onClick={() => run('open_terminal',
         {session: session.id, command: session.terminal_action}, session.id)}>{session.terminal_action === 'resume-terminal' ? 'Resume in terminal' : 'Attach terminal'}</button>}
       {canRecover && <button disabled={busy} onClick={recover}>{recoveryLabel}</button>}
+
       {conversation && session.retry_at && <button disabled={busy} onClick={() => run('cancel_retry', {session: session.id}, session.id)}>Cancel retry</button>}
       {canInspect && <ActionIcon icon="conversation" label={terminal(session) ? 'View conversation' : 'Conversation and messages'} onClick={() => inspect(session)}/>}
       {!terminal(session) && <>
         {!canInspect && <ActionIcon icon="message" label="Send message" onClick={() => compose(session.id)}/>}
+        {heldByHook && <ActionIcon icon="board" label={answersHere ? 'Stop answering its prompts on the board' : 'Answer its prompts on the board'}
+          aria-pressed={answersHere} disabled={busy} onClick={() => run('session_answers', {session: session.id, board: !answersHere}, session.id)}/>}
         {session.kind !== 'hold' && <>
           <ActionIcon icon={resume ? 'resume' : 'pause'} label={resume ? 'Resume' : 'Request pause'} disabled={busy}
             onClick={() => run('control', {session: session.id, action: resume ? 'resume' : 'pause', reason: 'Requested from message board'}, session.id)}/>
@@ -195,7 +201,8 @@ export function Sessions({state, grouping, onGroupingChange, approvals, composeA
           {group.sessions.map(session => <SessionRow key={session.id} session={session} name={name}
             reservations={bySession.get(session.id) ?? []} states={statesFor(session)}
             latest={latest(session)} queueReason={bySession.get(latest(session)?.id ?? '')?.find(r => r.state === 'requested')?.reason}
-            conversation={Boolean(state.conversation_viewer)} compose={compose} inspect={inspect} run={run} busy={pending.has(session.id)}/>)}
+            conversation={Boolean(state.conversation_viewer)} boardAnswers={Boolean(state.answers?.board)}
+            compose={compose} inspect={inspect} run={run} busy={pending.has(session.id)}/>)}
         </section>)}
       </div>}
   </Panel>;
@@ -272,37 +279,74 @@ export function Reservations({reservations, name, run, pending}: {
   </Panel>;
 }
 
-const approvalTitles: Record<string, string> = {
-  'item/commandExecution/requestApproval': 'Command approval',
-  'item/fileChange/requestApproval': 'File change approval',
-  'gaia/needs_confirmation': 'Tool approval',
-  'claude/can_use_tool': 'Tool approval',
-  'mcpServer/elicitation/request': 'Input needed',
-};
+function Field({field, value, onChange}: {field: PromptField; value: FormValue | undefined; onChange: (value: FormValue) => void}) {
+  const options = field.options ?? [];
+  const label = <span>{field.title}{field.required && <span aria-hidden="true"> *</span>}</span>;
+  const help = field.description && <small>{field.description}</small>;
+  if (field.type === 'boolean') {
+    return <label className="event-option"><input type="checkbox" checked={value === true} onChange={e => onChange(e.target.checked)}/>
+      <span><strong>{label}</strong>{help}</span></label>;
+  }
+  if (field.type === 'multiselect') {
+    const chosen = Array.isArray(value) ? value : [];
+    return <fieldset className="approval-field"><legend>{label}</legend>{help}
+      {options.map(option => <label className="event-option" key={String(option.value)}>
+        <input type="checkbox" checked={chosen.includes(option.value)}
+          onChange={e => onChange(e.target.checked ? [...chosen, option.value] : chosen.filter(v => v !== option.value))}/>
+        <span>{option.label}</span></label>)}
+    </fieldset>;
+  }
+  if (field.type === 'select') {
+    const listed = options.some(option => option.value === value);
+    return <label className="approval-field">{label}{help}
+      <select value={listed ? String(value) : ''} required={field.required && !field.custom}
+        onChange={e => onChange(options.find(option => String(option.value) === e.target.value)?.value ?? '')}>
+        <option value="">{field.custom ? 'Choose, or type below' : 'Choose'}</option>
+        {options.map(option => <option key={String(option.value)} value={String(option.value)}>{option.label}</option>)}
+      </select>
+      {field.custom && <input aria-label={`${field.title}, another answer`} placeholder="Another answer"
+        value={!listed && typeof value === 'string' ? value : ''} onChange={e => onChange(e.target.value)}/>}
+    </label>;
+  }
+  const numeric = field.type !== 'string';
+  return <label className="approval-field">{label}{help}
+    <input type={numeric ? 'number' : 'text'} step={field.type === 'integer' ? 1 : undefined} required={field.required}
+      value={value === undefined || typeof value === 'boolean' || Array.isArray(value) ? '' : value}
+      onChange={e => onChange(numeric && e.target.value !== '' ? Number(e.target.value) : e.target.value)}/>
+  </label>;
+}
+
+/** One request a session put to its user. The daemon turns the answer into the vendor's own response. */
+function ApprovalCard({approval, name, run, busy}: {approval: Approval; name: Name; run: Run; busy: boolean}) {
+  const [values, setValues] = useState<Record<string, FormValue>>({});
+  const prompt = approval.prompt ?? {kind: 'external' as const, title: 'Input needed', detail: ''};
+  const answer = (decision: 'allow' | 'deny') => run('approval_answer', {
+    session: approval.session, approval: approval.id,
+    answer: decision === 'allow' && prompt.kind === 'form' ? {decision, values} : {decision},
+  }, approval.id);
+  return <article className="approval">
+    <h3>{prompt.title}</h3><p className="muted">{name(approval.session)}</p>
+    {prompt.detail && <pre><code>{prompt.detail}</code></pre>}
+    {approval.judge === 'pending' && <p className="muted" role="status">The judge is deciding. You can answer first.</p>}
+    {approval.judge === 'deferred' && <p className="attention-note">The judge left this to you{approval.judge_reason && <> · {approval.judge_reason}</>}</p>}
+    {approval.manual && <p className="muted">The rule “{approval.manual}” sends this to a person.</p>}
+    <form onSubmit={event => {event.preventDefault(); answer('allow');}}>
+      {prompt.kind === 'form' && prompt.fields?.map(field => <Field key={field.key} field={field} value={values[field.key]}
+        onChange={value => setValues({...values, [field.key]: value})}/>)}
+      {prompt.kind !== 'external' && <div className="button-row">
+        <button type="submit" className="primary" disabled={busy}>{prompt.kind === 'form' ? 'Send answer' : 'Allow this call'}</button>
+        <button type="button" disabled={busy} onClick={() => answer('deny')}>Decline</button>
+      </div>}
+    </form>
+    {prompt.kind === 'external' && <p>{prompt.url ? <>Open <code>{prompt.url}</code> in the session, or respond</> : 'Respond'} in the CLI with <code>arbiter answer {approval.id} '&lt;provider response JSON&gt;'</code>.</p>}
+    <details><summary>Request details</summary><pre>{approval.method}{'\n'}{JSON.stringify(approval.params ?? {}, null, 2)}</pre></details>
+  </article>;
+}
 
 export function Approvals({entries, name, run, pending}: {entries: Approval[]; name: Name; run: Run; pending: ReadonlySet<string>}) {
   return <Panel id="approvals" title="Approvals" count={entries.length}>
     {!entries.length && <p className="empty">No approvals pending.</p>}
-    {entries.map(approval => {
-      const params = approval.params ?? {};
-      const command = params.command || params.input?.command;
-      const allow = confirmationResponse(approval, true);
-      const decline = confirmationResponse(approval, false);
-      const answer = (response: object) => run('approval_answer', {session: approval.session, approval: approval.id, response}, approval.id);
-      return <article className="approval" key={approval.id}>
-        <h3>{approvalTitles[approval.method] ?? 'Input needed'}</h3><p className="muted">{name(approval.session)}</p>
-        {approval.method === 'gaia/needs_confirmation' && typeof params.summary === 'string' && <p>{params.summary}</p>}
-        {(params.reason || params.message) && <p>{params.reason || params.message}</p>}
-        {typeof command === 'string' && command && <pre><code>{command}</code></pre>}
-        {params.cwd && <p className="muted">Working directory · {params.cwd}</p>}
-        <details><summary>Request details</summary><pre>{approval.method}{'\n'}{JSON.stringify(params, null, 2)}</pre></details>
-        <div className="button-row">
-          {allow && <button className="primary" disabled={pending.has(approval.id)} onClick={() => answer(allow)}>Allow this call</button>}
-          {decline && <button disabled={pending.has(approval.id)} onClick={() => answer(decline)}>Decline</button>}
-        </div>
-        {!allow && <p>Respond in the CLI with <code>arbiter answer {approval.id} '&lt;provider response JSON&gt;'</code>.</p>}
-      </article>;
-    })}
+    {entries.map(approval => <ApprovalCard key={approval.id} approval={approval} name={name} run={run} busy={pending.has(approval.id)}/>)}
   </Panel>;
 }
 
@@ -312,9 +356,9 @@ function MessageBody({message, name}: {message: Message; name: Name}) {
     {(message.topic && message.topic !== 'general' || message.reply_to) && <small>{[message.topic && message.topic !== 'general' && `#${message.topic}`, message.reply_to && 'Reply'].filter(Boolean).join(' · ')}</small>}</>;
 }
 
-const decisionLabels: Record<string, string> = {approve_inbox: 'Approved inbox read', promote: 'Raised queue priority', request_update: 'Requested update', reply_message: 'Replied to message', flag_status: 'Flagged status change'};
+const decisionLabels: Record<string, string> = {judge: 'Judged a request', approve_inbox: 'Approved inbox read', promote: 'Raised queue priority', request_update: 'Requested update', reply_message: 'Replied to message', flag_status: 'Flagged status change'};
 function DecisionBody({decision, name}: {decision: Decision; name: Name}) {
-  return <><strong>{decisionLabels[decision.action] ?? decision.action}</strong><span className="destination"> · {name(decision.session)}</span><p>{decision.reason}</p></>;
+  return <><strong>{decisionLabels[decision.action] ?? decision.action}</strong><span className="destination"> · {name(decision.session)}{decision.decision && ` · ${decision.decision}`}</span><p>{decision.reason}</p></>;
 }
 
 export function Feed({messages, decisions, kind, name, provider}: {

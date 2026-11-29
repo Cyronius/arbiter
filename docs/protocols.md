@@ -40,9 +40,25 @@ Claude also has documented [cross-session messaging](https://code.claude.com/doc
 
 Live on 2026-11-18: a headless Claude Code 2.1.327 session with these hooks attached on `SessionStart`, was refused `llama-server --version` with the `WAIT, not a refusal` message while another session held `gpu`, and ended its registration on `SessionEnd`. The hook takes about 65 ms per call and allows the call if the daemon is down.
 
+## Prompts answered through hooks
+
+For a conversation the user started, `PermissionRequest` is the channel through which something outside the session answers a prompt. Both vendors document the same output: `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}`, or `"deny"` with a `message`. Printing nothing leaves the prompt to the vendor's own dialog. Codex shows its prompt only after the hook has declined to decide, and accepts no `updatedInput`, `updatedPermissions` or `interrupt` there. Claude Code also lets a `PreToolUse` hook answer `AskUserQuestion` and `ExitPlanMode` by allowing with an `updatedInput` that carries the answer, and an `Elicitation` hook answer an MCP form with `action: "accept"` and its `content`. Arbiter never returns `updatedPermissions`.
+
+The hook gives the daemon three seconds to say whether Arbiter will answer. Only then does it hold, for the judge's budget or for the time the operator allows a person. These hooks are installed with the vendors' 600-second default timeout; Codex asks to re-trust a hook whose timeout changed. The hook decisions follow the vendors' documentation for Claude Code 2.1.332 and Codex 0.172 and are covered by tests against those shapes. They have not been exercised in a live session.
+
+## OpenCode
+
+Checked against OpenCode 2.4.2 on 2026-11-29, in an isolated server with scratch config, data and state directories. No model was called.
+
+- **Plugin.** A directory in OpenCode's config directory under `plugins/`, holding one `index.js` with a plain `{ id, setup }` default export, is discovered and loaded with no config entry, `package.json` or install step, under `opencode serve` and `opencode acp` alike. Plugins activate shortly after their project location boots. The context offers `session.hook`, `permission.hook/list/get/reply`, `shell.hook`, `tool.hook`, `event.subscribe`, `mcp.transform` and `storage`; it has no form reply.
+- **Attached sessions.** With Arbiter's plugin installed and a temporary daemon running, a session created through OpenCode's API became an attached Arbiter session; the plugin's MCP server showed as connected; a permission request raised through the API was answered by a rule, and another by `arbiter approve`, each delivered with `permission.reply` as `once`; `permission.hook("evaluate")` turned a shell request for a held resource into a deny; deleting the session ended it in Arbiter.
+- **Identity.** A session ID is `ses_` followed by 26 alphanumerics; OpenCode's schema promises only the `ses` prefix. `shell.hook("create.before")` receives `command`, `cwd`, `timeout`, `shell` and `env`, and nothing names the session, so the plugin names the conversation for a shell only when exactly one was just cleared to run that command. MCP calls carry the session in `_meta["ai.opencode/sessionID"]`, which the host token turns into a selector, never a credential.
+- **Managed sessions.** `opencode acp` answers `initialize` with protocol version 1 and `sessionCapabilities` for resume, fork, list, close and delete. `session/new` accepts Arbiter's stdio MCP server and returns the conversation ID. A prompt without usable provider credentials failed with OpenCode's own error, which the supervisor reports as the session's failure.
+- **Not yet exercised with a model turn:** the `_meta` session ID on a tool call, a long hold inside `permission.evaluate`, steering a prompt into a running turn, how an ACP permission request names an MCP tool, and plugin cleanup on unload.
+
 ## Shared Arbiter protocol
 
-Both providers receive the same stdio MCP tools. Arbiter's own transport is local authenticated HTTP (TCP or Unix socket); SQLite state transitions and events are atomic. Application-level command states distinguish pending, delivered-to-adapter/input, acknowledged, unanswered, cancelled, and closed. A transport write is not proof that a model read or honored it. Peer messages carry explicit sender attribution, and agents acknowledge them using the message ID.
+Every provider that uses MCP receives the same stdio tools, named without a prefix (`report`, `reserve`, `checkpoint`, …); the older `arbiter_*` names remain as aliases. Arbiter's own transport is local authenticated HTTP (TCP or Unix socket); SQLite state transitions and events are atomic. Application-level command states distinguish pending, delivered-to-adapter/input, acknowledged, unanswered, cancelled, and closed. A transport write is not proof that a model read or honored it. Peer messages carry explicit sender attribution, and agents acknowledge them using the message ID.
 
 The common lifecycle is register → reserve → grant/wait → report/message → pause request → drain → safe checkpoint → release/suspend bundle → resume request → reacquire → run → finish. MCP waiting takes place in the local tool process without repeated model turns.
 

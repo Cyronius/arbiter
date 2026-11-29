@@ -557,12 +557,32 @@ class InstallTests(unittest.TestCase):
             data = json.loads(path.read_text())
             self.assertEqual(data["hooks"], {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "codegraph prompt-hook"}]}]})
 
+    def test_hooks_that_can_answer_get_time_to_wait_for_an_answer(self):
+        from arbiter import install
+        claude, codex = install.table("claude"), install.table("codex")
+        for hooks in (claude, codex):
+            self.assertEqual(hooks["PermissionRequest"][0]["hooks"][0]["timeout"], 600)
+            self.assertEqual(hooks["PreToolUse"][0]["hooks"][0]["timeout"], 300)
+        questions = claude["PreToolUse"][1]
+        self.assertEqual((questions["matcher"], questions["hooks"][0]["timeout"]), ("AskUserQuestion|ExitPlanMode", 600))
+        self.assertEqual(claude["Elicitation"][0]["hooks"][0]["timeout"], 600)
+        self.assertEqual(len(codex["PreToolUse"]), 1)  # Codex has no hook that can answer a question
+        self.assertNotIn("Elicitation", codex)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            install.set_hooks(path, "claude")
+            install.set_hooks(path, "claude")
+            hooks = json.loads(path.read_text())["hooks"]
+            self.assertEqual((len(hooks["PreToolUse"]), len(hooks["Elicitation"])), (2, 1))
+            install.set_hooks(path, None)
+            self.assertNotIn("hooks", json.loads(path.read_text()))
+
     def test_claude_child_routes_permission_prompts_and_allows_routine_tools(self):
         from arbiter.adapters import claude_command
         argv = claude_command("/tmp/x.json")
         self.assertEqual(argv[argv.index("--permission-prompt-tool") + 1], "stdio")
-        self.assertIn("mcp__arbiter__arbiter_report", argv[argv.index("--allowedTools") + 1])
-        self.assertNotIn("arbiter_finish", argv[argv.index("--allowedTools") + 1])
+        self.assertIn("mcp__arbiter__report", argv[argv.index("--allowedTools") + 1].split(","))
+        self.assertNotIn("finish", argv[argv.index("--allowedTools") + 1])
 
 
 if __name__ == "__main__":

@@ -28,6 +28,43 @@ export interface Session {
   context_usage?: {input_tokens: number; window_tokens?: number};
   title?: string;
   attention?: {key: string; kind: 'permission' | 'input'; detail: string; since: number}[];
+  capabilities?: string[];
+  answers?: {mode?: AnswerMode; board?: boolean};
+}
+
+export type AnswerMode = 'manual' | 'rules' | 'judge';
+
+export interface AnswerSummary {
+  mode: AnswerMode;
+  permission: AnswerMode | '';
+  question: AnswerMode | '';
+  board: boolean;
+  rules: number;
+  judge_available: boolean;
+  overridden: boolean;
+  approval_wait_s: number;
+  judge_timeout_s: number;
+}
+
+export type FormValue = string | number | boolean | (string | number)[];
+
+export interface PromptField {
+  key: string;
+  title: string;
+  type: 'string' | 'number' | 'integer' | 'boolean' | 'select' | 'multiselect';
+  description?: string;
+  required?: boolean;
+  options?: {value: string | number; label: string}[];
+  custom?: boolean;
+}
+
+/** What a session asks its user, in the one form every vendor's request is turned into. */
+export interface Prompt {
+  kind: 'confirm' | 'form' | 'external';
+  title: string;
+  detail: string;
+  fields?: PromptField[];
+  url?: string;
 }
 
 export interface Reservation {
@@ -65,16 +102,11 @@ export interface Approval {
   state: string;
   reason?: string;
   closed?: number;
-  params?: {
-    input?: Record<string, unknown>;
-    command?: unknown;
-    cwd?: string;
-    reason?: string;
-    message?: string;
-    mode?: string;
-    summary?: string;
-    requestedSchema?: {type?: string; properties?: Record<string, unknown>; required?: string[]};
-  };
+  params?: Record<string, unknown>;
+  prompt?: Prompt;
+  judge?: 'pending' | 'deferred' | 'answered';
+  judge_reason?: string;
+  manual?: string;
 }
 
 export interface OperatorSettings {
@@ -116,7 +148,8 @@ export interface BoardState {
   config_error?: string;
   operator?: {provider: string; model: string};
   settings?: BoardSettings;
-  operator_decisions?: {action: string; session: string; created: number; reason: string}[];
+  answers?: AnswerSummary;
+  operator_decisions?: {action: string; session: string; created: number; reason: string; decision?: string}[];
   cursor: number;
   conversation_viewer?: boolean;
 }
@@ -134,25 +167,6 @@ export function describe(reservation: Reservation) {
     reservation.cpu && `${reservation.cpu} CPU`,
     reservation.memory_mb && `${reservation.memory_mb} MiB`,
   ].filter(Boolean).join(' · ') || 'Resource bundle';
-}
-
-export function confirmationResponse(approval: Pick<Approval, 'method' | 'params'>, allow: boolean) {
-  const {method, params = {}} = approval;
-  if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(method)) {
-    return {decision: allow ? 'accept' : 'decline'};
-  }
-  if (method === 'gaia/needs_confirmation') return {decision: allow ? 'allow' : 'deny'};
-  if (method === 'claude/can_use_tool') {
-    return allow ? {behavior: 'allow', updatedInput: params.input || {}} : {behavior: 'deny', message: 'Denied from Arbiter'};
-  }
-  if (method === 'mcpServer/elicitation/request' && ['form', 'openai/form'].includes(params.mode ?? '')) {
-    if (!allow) return {action: 'decline', content: null};
-    const schema = params.requestedSchema;
-    if (schema?.type === 'object' && schema.properties && !Object.keys(schema.properties).length && !schema.required?.length) {
-      return {action: 'accept', content: {}};
-    }
-  }
-  return null;
 }
 
 export class ApiError extends Error {

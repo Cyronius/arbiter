@@ -1,8 +1,8 @@
 # Arbiter
 
-A local scheduler and message board for the Claude Code sessions, Codex sessions and jobs sharing one machine. Sessions take turns with shared resources (GPU, NPU, network, ports, test databases, disk, the whole machine for benchmarks), get asked to reach safe stopping points, resume when it is their turn, and talk to each other on a live board.
+A local scheduler and message board for the Claude Code, Codex and OpenCode sessions and the jobs sharing one machine. Sessions take turns with shared resources (GPU, NPU, network, ports, test databases, disk, the whole machine for benchmarks), get asked to reach safe stopping points, resume when it is their turn, and talk to each other on a live board.
 
-Python 3.11+ on Windows and Linux. No runtime dependencies. Uses your existing Codex/Claude installations and authentication.
+Python 3.11+ on Windows and Linux. No runtime dependencies. Uses your existing Codex, Claude Code and OpenCode installations and authentication.
 
 ## Install
 
@@ -37,9 +37,10 @@ This:
 - writes a starter config at `~/.config/arbiter/config.toml` if there is none;
 - installs and starts the `arbiter.service` systemd user service (the daemon);
 - adds hooks to `~/.claude/settings.json` and `~/.codex/hooks.json`, so **every existing Claude Code and Codex session** attaches to Arbiter (see below). Existing hook entries are kept, and a timestamped backup is written first;
-- installs an `arbiter` skill for Claude Code (`~/.claude/skills`) and Codex (`~/.codex/skills`).
+- installs an `arbiter` skill for Claude Code (`~/.claude/skills`) and Codex (`~/.codex/skills`);
+- when `opencode` is installed, copies Arbiter's OpenCode plugin to `plugins/arbiter/` in OpenCode's config directory. OpenCode loads plugin directories from there by itself, so no OpenCode config file is read or changed. `arbiter uninstall` removes that directory.
 
-Codex skips hooks it has not been told to trust: approve them once with `/hooks` in Codex. Sessions pick up new hooks when they start or resume. `arbiter install --no-service`, `--no-hooks` and `--no-skills` skip parts; `arbiter uninstall` removes all of it again (state and config stay).
+Codex skips hooks it has not been told to trust: approve them once with `/hooks` in Codex, and again after an upgrade that changes a hook's timeout. Sessions pick up new hooks when they start or resume. `arbiter install --no-service`, `--no-hooks` and `--no-skills` skip parts; `arbiter uninstall` removes all of it again (state and config stay).
 
 Open [the board](http://127.0.0.1:7483/) and sign in with the Linux account that runs Arbiter. On Omarchy, Arbiter verifies the password through Linux PAM. The browser keeps an HttpOnly session cookie. `arbiter open` also opens the board using a one-time link. To run the daemon in a terminal instead of the service: `arbiter serve`.
 
@@ -64,7 +65,7 @@ The Python package includes the bundle, so running Arbiter does not require Node
 
 ## Existing sessions
 
-With the hooks installed, each Claude Code or Codex conversation is an Arbiter session, named after its directory (`arbiter whoami` prints it). Nothing has to be launched through Arbiter.
+With the hooks and the plugin installed, each Claude Code, Codex or OpenCode conversation is an Arbiter session, named after its directory (`arbiter whoami` prints it). Nothing has to be launched through Arbiter.
 
 - **Liveness.** The session lives exactly as long as its Claude Code/Codex process, and ends on `SessionEnd`. No heartbeats are needed.
 - **The guard.** Before each shell command, the `PreToolUse` hook checks the command: is another session measuring? does another session hold a resource whose `match` pattern this command fits? is the machine under memory or CPU pressure (unless this session already holds resources)? If so, the command is held inside the hook for up to `wait_inline_s` (240 s); if it is still blocked the agent gets `WAIT, not a refusal: gpu is held by … until ~14:20` and an `arbiter wait gpu` command to run in the background before retrying. Light commands (`ls`, `git status`, `grep`, …) and anything already wrapped in `arbiter` pass straight through. An unwrapped command that uses a configured resource gets a one-line nudge to wrap it next time.
@@ -72,8 +73,56 @@ With the hooks installed, each Claude Code or Codex conversation is an Arbiter s
 - **Pauses.** While a pause is requested, new non-trivial commands are refused with instructions to stop resource-using work and run `arbiter checkpoint --safe '…'`; after the checkpoint they are held until the session is resumed.
 - **Needs you.** The `PermissionRequest` hook (and Claude's `Notification` hook for MCP input dialogs) marks the session on the board and in `arbiter status` while a dialog waits in its terminal. Arbiter only observes: the hook prints nothing and the provider shows its dialog unchanged. The mark clears when that tool call finishes, at the next prompt or `Stop`, when the session ends, or after an hour, since an interrupted dialog fires no hook.
 - **Fail-open.** If the daemon is stopped or unreachable, the hook prints a note on stderr and allows the call.
+- **OpenCode.** The plugin runs inside the OpenCode server and does the same job through OpenCode's own hooks: it attaches each conversation, holds a colliding shell command with the same `WAIT, not a refusal` text, delivers requests and messages, and offers the Arbiter tools over MCP. A conversation lives while its plugin keeps reporting; when OpenCode unloads a quiet project, the session ends only once it holds nothing. A subagent acts as the conversation that started it. `arbiter` commands in an OpenCode shell act as that conversation when the plugin can tell which one ran them; otherwise use the Arbiter tools.
 
 Inside a session, CLI commands act as that session automatically: `arbiter report`, `arbiter message`, `arbiter checkpoint`, `arbiter inbox`. The `arbiter mcp` server, when configured in a Claude Code/Codex session, also attaches to the same session.
+
+## Prompts and questions
+
+When a session stops to ask its user something, the request goes to Arbiter: a permission prompt, a question from the agent, a plan to confirm, an MCP elicitation. This covers sessions you started yourself as well as managed ones. You choose what Arbiter does with it:
+
+| Mode | Arbiter's part |
+|---|---|
+| `manual` | Records and shows the request and answers nothing itself. This is the default. |
+| `rules` | Rules in the configuration file answer what they match. Everything else is manual. |
+| `judge` | Rules run first. A model judge gets what no rule decides, and what it declines is manual. |
+
+```toml
+[answers]
+mode = "manual"        # manual, rules or judge
+permission = "rules"   # optional, for permission prompts
+question = "manual"    # optional, for questions and elicitations
+board = false          # let a person answer held prompts on the board
+
+[[answers.rule]]
+name = "git reads"
+tool = "shell"                          # shell, edit, read, web, mcp, plan or other
+command = '^git (status|diff|log)\b'
+effect = "allow"                        # allow, deny, manual, or answer with values
+
+[[answers.rule]]
+name = "deploys need a person"
+tool = "shell"
+command = '\bdeploy\b'
+effect = "manual"
+```
+
+A rule can also match `vendor`, `session` (`attached` or `managed`), `cwd`, `kind` (`permission` or `question`), `server` and `mcp_tool`, and `path` for file tools. `deny` beats `manual`, which beats `allow`, whatever the order. An `allow` covers a shell request only when every command in it matches, and never one that uses substitution, redirection or grouping. A `manual` rule keeps the judge away from what it matches. The judge is one model call with no tools through the operator provider; a bad reply, an error or `judge_timeout_s` (60 s) leaves the request to a person. Every automatic answer is recorded with its rule or the model's reason and shown under **Operator decisions**. An answer always covers one request and never grants anything lasting.
+
+Set the modes on the board under **Settings**, or with `arbiter answers --mode rules --question manual --board on`. `arbiter answers --session SESSION --board on` does it for one session, as does the board button on its row.
+
+What reaches Arbiter depends on what each vendor lets something outside the session answer:
+
+| Session | Permission prompts | Agent questions | MCP elicitations |
+|---|---|---|---|
+| Claude Code, started by you | yes | yes | yes |
+| Codex, started by you | yes | no; Codex has no hook for them | no |
+| OpenCode, started by you | yes | shown as waiting; answer in OpenCode | shown as waiting |
+| Managed (`arbiter agent`) | yes | yes, except GAIA input requests | yes, except GAIA |
+
+Claude Code and Codex hold a prompt inside their hook while Arbiter decides, and Codex shows its own prompt only afterwards. So a hook holds only when something can answer: a rule answers at once, the judge gets its budget, and a person gets up to `approval_wait_s` (300 s) only while board answering is on. If nobody answers, the session's own prompt takes over. OpenCode keeps its dialog usable meanwhile, and whichever answers first wins.
+
+`arbiter approve`, `decline` and `answer` refuse to run from an agent's own shell, and the guard holds them there: a session does not answer the prompts it raised. This stops a confused model, not a determined one.
 
 ## Taking turns
 
@@ -139,13 +188,16 @@ quiet_timeout_s = 120
 
 ## Managed sessions
 
-`arbiter agent` starts a foreground supervisor that owns a Codex, Claude or GAIA child, forwards its output, and stays alive after a completed turn to relay messages and requests. Use `--once` to exit after the first turn, `--resume <provider-id>` to continue a conversation.
+`arbiter agent` starts a foreground supervisor that owns a Codex, Claude, GAIA or OpenCode child, forwards its output, and stays alive after a completed turn to relay messages and requests. Use `--once` to exit after the first turn, `--resume <provider-id>` to continue a conversation.
 
 ```bash
 arbiter agent codex 'Inspect this project and report what you find' --cwd .
 arbiter agent claude 'Inspect this project and report what you find' --cwd .
 arbiter agent gaia 'Inspect this project and report what you find' --cwd . --once
+arbiter agent opencode 'Inspect this project and report what you find' --cwd .
 ```
+
+OpenCode runs through `opencode acp`, one child per managed conversation. It takes one prompt at a time, so a request or message that arrives during a turn is delivered when the turn ends. Its sign-in and model errors end the session with OpenCode's own message.
 
 GAIA uses its Python flagship agent (`gaiapy` or `gaia-agent`) and the Arbiter CLI for coordination. Tool confirmations appear on the board. Peer messages and pause requests arrive as follow-up turns. The supervisor prints the GAIA conversation ID. Pass the full ID to continue in the same SQLite history:
 
@@ -155,7 +207,7 @@ arbiter agent gaia 'Continue from the last completed step' --resume <gaia-conver
 
 GAIA stores these conversations under `~/.gaia/tui/history/`. Builds with `--session-kind` also list them in the GAIA terminal's `/sessions` picker. Close an open conversation before resuming it elsewhere. If you override `GAIA_TUI_HOME`, use the same directory for the supervisor and daemon so the board can find its transcripts and recover them.
 
-For Codex and Claude, the routine coordination tools (report, inbox, acknowledge, message, reserve, release, checkpoint) are preapproved for the child only: per-tool overrides for Codex, `--allowedTools` for Claude. `arbiter_finish` and every other tool still ask. Claude's permission prompts reach the board through `--permission-prompt-tool stdio`; answer them there or with:
+For Codex and Claude, the routine coordination tools (`report`, `inbox`, `ack_message`, `message`, `reserve`, `release`, `checkpoint`) are preapproved for the child only: per-tool overrides for Codex, `--allowedTools` for Claude. The tool names carry no prefix; each client adds one from the server's name, and the older `arbiter_*` names still work. Every other tool still asks. `finish` is offered only to a session registered by hand: an agent's session ends with its conversation. Claude's permission prompts reach the board through `--permission-prompt-tool stdio`; answer them there or with:
 
 ```bash
 arbiter approvals
@@ -166,7 +218,7 @@ arbiter answer a_0123456789ab '{"decision":"decline"}'
 
 These approve or decline one call; they never grant persistent trust. A request closes without an answer when nothing can deliver one: **cancelled** when the provider withdraws it (Codex `serverRequest/resolved`, Claude `control_cancel_request`) or the session ends, **expired** when the supervisor exits while its commands still run. Answering a closed request fails with the reason. Peer messages never approve actions. A managed child gets a token scoped to its own session (and to job/hold sessions it starts), so a model cannot approve its own prompts through the API.
 
-Checkpoints are cooperative, not snapshots of process memory: the worker must stop resource-using child work and call `arbiter_checkpoint`, which releases its bundle, waits without model polling, and returns after resume and reacquisition.
+Checkpoints are cooperative, not snapshots of process memory: the worker must stop resource-using child work and call the `checkpoint` tool, which releases its bundle, waits without model polling, and returns after resume and reacquisition. A `reserve` or `checkpoint` call repeated after a client timeout continues the same reservation or pause.
 
 ## Recover a job or conversation
 
@@ -243,7 +295,7 @@ For manual integrations, `register [--pid N]`, `reserve`, `heartbeat`, `report`,
 
 The daemon listens only on `127.0.0.1` (port 7483). Browser writes require the same origin. API requests require a bearer token or the board's HttpOnly, SameSite cookie. Sign in via a one-time link from `arbiter open` on either platform, or with Linux PAM on Linux. Host checks reject DNS rebinding.
 
-The **operator token** (in `connection.json`) can do everything; hooks and CLI commands run as your user and use it. A **session token** can only act on its own session and the job/hold sessions it registered: report, reserve, release, checkpoint, message, acknowledge, finish, track, extend, requeue, raise approval requests. It cannot answer approvals, pause or resume sessions, or read the event stream. This is not a sandbox: a process running as your user can read `connection.json`.
+The **operator token** (in `connection.json`) can do everything; hooks and CLI commands run as your user and use it. A **session token** can only act on its own session and the job/hold sessions it registered: report, reserve, release, checkpoint, message, acknowledge, finish, track, extend, requeue, raise approval requests. It cannot answer approvals, pause or resume sessions, or read the event stream. A **host token** belongs to one vendor's plugin, today OpenCode's. It is kept in `host-token.<vendor>` in the state directory, readable only by you, and may attach that vendor's conversations and act as the sessions it attached; it cannot answer approvals or use operator controls. `arbiter host-token opencode` prints its path and `--rotate` replaces it. This is not a sandbox: a process running as your user can read `connection.json`.
 
 On Linux, state is under `~/.local/state/arbiter` with owner-only permissions. On Windows, the state directory grants access to its owner and SYSTEM. Both store `connection.json` and a SQLite database in WAL mode. The daemon checks the database schema version when it starts. Use `ARBITER_STATE_DIR` to point both CLI and daemon at a dedicated state directory, or `ARBITER_URL` and `ARBITER_TOKEN` to configure clients directly.
 

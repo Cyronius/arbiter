@@ -16,10 +16,10 @@ from pathlib import Path
 from tempfile import mkstemp
 from urllib.parse import parse_qs, urlsplit
 
-from . import codex_app, operator, peer, recovery, system, terminal, transcripts
+from . import bindings, codex_app, operator, peer, recovery, system, terminal, transcripts
 from .client import Client, board_location, read_connection, state_dir
 from .config import Config
-from .core import PROVIDERS, TERMINAL, Store
+from .core import TERMINAL, Store
 
 system_memory = system.memory
 if system.WINDOWS:
@@ -31,16 +31,54 @@ else:
     def lock_file(file):
         fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
+# Who may ask for what. Every action the store accepts is in exactly one of the first three sets;
+# tests check that, so a new action cannot reach the API unclassified.
+#
+# Actions only the daemon itself applies. They are refused over HTTP for every principal.
+INTERNAL_ACTIONS = {"reconcile", "tick", "operator_decision", "operator_events_reviewed", "dispatch", "auto_recover",
+                    "retry_blocked", "peer_delivered", "judge_decision"}
 # Everything a session-scoped token may do, and only to its own session. A session token may
 # also register child job/hold sessions under itself (see `permitted`).
 SESSION_ACTIONS = {"heartbeat", "report", "reserve", "release", "checkpoint", "delivered", "finish",
                    "message", "ack_message", "approval_request", "approval_cancel", "track", "extend", "requeue", "handoff", "hook", "adopt", "cancelling"}
+# What only the operator token may do: scheduler controls, answers, recovery, settings.
+OPERATOR_ACTIONS = {"register", "attach", "conversation", "control", "approval_answer", "promote", "recover", "cancel_retry",
+                    "terminal_claim", "terminal_input", "operator_message", "save_settings", "save_answers", "session_answers"}
 # What a session may do to the job and hold sessions it registered (e.g. `arbiter release gpu`).
 CHILD_ACTIONS = {"finish", "extend", "report"}
+# A host token belongs to one vendor's plugin, which serves many conversations the user started.
+# It may make a conversation of its own vendor a session, and act as a session it attached.
+HOST_ATTACH = {"hook", "attach"}
+HOST_ACTIONS = {"heartbeat", "report", "reserve", "release", "checkpoint", "delivered", "message", "ack_message",
+                "approval_request", "approval_cancel"}
+
+
+def hosted_by(vendor, sid, store):
+    """The live session `sid` if this vendor's host attached it, else None."""
+    s = store.state["sessions"].get(sid) if store and isinstance(sid, str) else None
+    if s and s["state"] not in TERMINAL and s.get("provider") == vendor and bindings.mode_of(s) == "attached":
+        return s
+    return None
+
+
+def permitted_host(vendor, action, data, store=None):
+    if action in HOST_ATTACH:
+        if data.get("provider") != vendor:
+            return "a host token may only attach conversations of its own vendor"
+        if data.get("session") is not None and not hosted_by(vendor, data["session"], store):
+            return "a host token may only act on sessions it attached"
+        return None
+    if action not in HOST_ACTIONS:
+        return "operator token required for this action"
+    if not hosted_by(vendor, data.get("session"), store):
+        return "a host token may only act on sessions it attached"
+    return None
 
 
 def permitted(who, action, data, store=None):
-    """Whether a session-scoped principal may perform `action` with `data`. Returns an error or None."""
+    """Whether a session- or host-scoped principal may perform `action` with `data`. Returns an error or None."""
+    if who.startswith("host:"):
+        return permitted_host(who.removeprefix("host:"), action, data, store)
     if action == "register":
         if data.get("auto_retry"):
             return "operator token required to enable automatic retries"
@@ -86,6 +124,7 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, address, store, token, allowed_hosts=()):
         self.store, self.token = store, token
+        self.hosts = {}  # host token -> vendor
         self.allowed_hosts = {h.lower().rstrip(".") for h in allowed_hosts}
         self.launcher = Launcher()
         self.login_lock = threading.Lock()
@@ -127,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get("Host") in {f"{name}:{port}" for name in names}
 
     def principal(self):
-        """Return "operator", a session ID (session-scoped token), or None."""
+        """Return "operator", a session ID (session-scoped token), "host:<vendor>", or None."""
         bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
         cookies = SimpleCookie()
         try:
@@ -138,7 +177,12 @@ class Handler(BaseHTTPRequestHandler):
         if hmac.compare_digest(bearer.encode(), self.server.token.encode()) or (
                 cookie and hmac.compare_digest(cookie.value.encode(), self.server.token.encode())):
             return "operator"
-        return self.server.store.session_for_token(bearer) if bearer else None
+        if not bearer:
+            return None
+        for token, vendor in getattr(self.server, "hosts", {}).items():
+            if hmac.compare_digest(token.encode(), bearer.encode()):
+                return "host:" + vendor
+        return self.server.store.session_for_token(bearer)
 
     def authorized(self):
         return self.principal() == "operator"
@@ -233,7 +277,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.response(400, {"error": str(e)})
         if url.path == "/api/inbox":
             sid = query.get("session", [None])[0]
-            if who != "operator" and sid != who:
+            hosted = who.startswith("host:") and hosted_by(who.removeprefix("host:"), sid, self.server.store)
+            if who != "operator" and sid != who and not hosted:
                 return self.response(403, {"error": "session tokens may only read their own inbox"})
             try:
                 return self.response(200, self.server.store.inbox(sid))
@@ -320,12 +365,19 @@ class Handler(BaseHTTPRequestHandler):
             action = d.get("action")
             if length > 65536 and action != "save_settings":
                 raise ValueError("body must be 1–65536 bytes")
-            if not isinstance(action, str) or action in {"reconcile", "tick", "operator_decision", "operator_events_reviewed", "dispatch", "auto_recover", "retry_blocked", "peer_delivered"}:
+            if not isinstance(action, str) or action in INTERNAL_ACTIONS:
                 raise ValueError("internal action")
             if who != "operator":
                 refusal = permitted(who, action, d.get("data", {}), self.server.store)
                 if refusal:
                     return self.response(403, {"error": refusal})
+            if action == "host_token":
+                # Reissue one vendor's host token. The plugin reads the new file after its next 401.
+                vendor = d.get("data", {}).get("vendor")
+                if vendor not in host_vendors():
+                    raise ValueError("this vendor has no host token")
+                issue_host_token(self.server, state_dir(), vendor, rotate=True)
+                return self.response(200, {"vendor": vendor, "path": str(host_token_path(state_dir(), vendor))})
             if action == "open_terminal":
                 data = d.get("data", {})
                 command = data.get("command")
@@ -412,8 +464,8 @@ def deliver_to_peer(store, message):
 def refresh_context(server):
     with server.store.lock:
         conversations = {(s["provider"], s["external_id"]) for s in server.store.state["sessions"].values()
-                         if s["state"] not in TERMINAL and s.get("provider") in PROVIDERS
-                         and transcripts.valid_id(s.get("external_id"))}
+                         if s["state"] not in TERMINAL and s.get("provider") in bindings.vendors()
+                         and bindings.valid_id(s.get("external_id"), s["provider"])}
     samples = {}
     for key in conversations:
         try:
@@ -429,6 +481,44 @@ def monitor_context(server):
     while not server.stopping.is_set():
         refresh_context(server)
         server.stopping.wait(15)
+
+
+def host_vendors():
+    """Vendors whose attached binding is a plugin that serves many conversations with one credential."""
+    return [v for v in bindings.attachable() if "transport.plugin-rpc" in bindings.manifest(v, "attached").capabilities]
+
+
+def host_token_path(directory, vendor):
+    return Path(directory) / f"host-token.{vendor}"
+
+
+def read_host_token(path):
+    """The token in a host-token file, or None unless it is a regular file only its owner can read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    with os.fdopen(fd, encoding="utf-8") as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode) or (os.name != "nt" and (info.st_mode & 0o077 or info.st_uid != os.getuid())):
+            return None
+        token = file.read(256).strip()
+    return token if len(token) >= 32 else None
+
+
+def issue_host_token(server, directory, vendor, rotate=False):
+    """Keep a host token across restarts, as the operator token is kept, unless asked to replace it."""
+    path = host_token_path(directory, vendor)
+    token = None if rotate else read_host_token(path)
+    if token is None:
+        token = secrets.token_urlsafe(32)
+        if path.is_symlink():
+            path.unlink()
+        write_private(path, token + "\n")
+        if system.WINDOWS:
+            protect(path)
+    server.hosts = {t: v for t, v in server.hosts.items() if v != vendor} | {token: vendor}
+    return token
 
 
 def write_private(path, content):
@@ -518,6 +608,8 @@ def serve_locked(args, directory):
         raise
     url = "unix://" + address if args.unix_socket else f"http://127.0.0.1:{server.server_port}"
     write_private(connection, json.dumps({"url": url, "token": token}))
+    for vendor in host_vendors():
+        issue_host_token(server, directory, vendor)
 
     def monitor():
         children = []
@@ -548,6 +640,8 @@ def serve_locked(args, directory):
     context_thread.start()
     operator_thread = threading.Thread(target=operator.run, args=(store, server.stopping), daemon=True)
     operator_thread.start()
+    judge_thread = threading.Thread(target=operator.judge, args=(store, server.stopping), daemon=True)
+    judge_thread.start()
     print(f"Arbiter listening at {url}", flush=True)
     if system.WINDOWS:
         print("Run `arbiter open` to sign in to the board.", flush=True)
@@ -575,6 +669,7 @@ def serve_locked(args, directory):
         monitor_thread.join(timeout=5)
         context_thread.join()
         operator_thread.join(timeout=5)
+        judge_thread.join(timeout=5)
         server.server_close()
         with store.lock:
             store.db.close()

@@ -408,7 +408,7 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         responses=[json.loads(line) for line in sink.getvalue().splitlines()]
         self.assertEqual([r['id'] for r in responses],[1,2,3])
         self.assertEqual(responses[0]['result']['serverInfo']['name'],'arbiter')
-        self.assertTrue(any(t['name']=='arbiter_checkpoint' for t in responses[1]['result']['tools']))
+        self.assertTrue(any(t['name']=='checkpoint' for t in responses[1]['result']['tools']))
         self.assertEqual(self.client.snapshot()['sessions'][a]['status'],'MCP smoke report')
     def test_cli_dispatches_controls_without_argument_collisions(self):
         from arbiter.cli import main
@@ -421,7 +421,8 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         req=self.client.action('approval_request',session=a,method='mcpServer/elicitation/request',params={
             'mode':'form','serverName':'arbiter','message':'Allow arbiter_report?',
             'requestedSchema':{'type':'object','properties':{}}})
-        with patch('arbiter.cli.Client',return_value=self.client),patch('sys.argv',['arbiter','approve',req['id']]),patch('sys.stdout',io.StringIO()):main()
+        # The operator answers from a shell no agent controls; the suite may itself be run by one.
+        with patch('arbiter.cli.Client',return_value=self.client),patch('sys.argv',['arbiter','approve',req['id']]),patch('sys.stdout',io.StringIO()),patch('arbiter.identity.inside_agent',return_value=False):main()
         approval=self.client.snapshot()['approvals'][req['id']]
         self.assertEqual(approval['state'],'answered')
         self.assertEqual(approval['response'],{'action':'accept','content':{}})

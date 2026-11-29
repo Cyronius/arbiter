@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from . import system
+from . import bindings, system
 
 
 def provider(env=None) -> tuple[str, str] | None:
@@ -12,7 +12,17 @@ def provider(env=None) -> tuple[str, str] | None:
         return "claude", env["CLAUDE_CODE_SESSION_ID"]
     if env.get("CODEX_THREAD_ID"):
         return "codex", env["CODEX_THREAD_ID"]
+    # A vendor plugin names the conversation for a shell it could tie to exactly one.
+    vendor, _, external = env.get("ARBITER_CONVERSATION", "").partition(":")
+    if vendor and bindings.valid_id(external, vendor):
+        return vendor, external
     return None
+
+
+def inside_agent(env=None) -> bool:
+    """Whether this process runs in a shell an agent controls, managed or attached, of any vendor."""
+    env = os.environ if env is None else env
+    return bool(provider(env) or env.get("ARBITER_SESSION") or env.get("ARBITER_AGENT"))
 
 
 def attach_data(kind: str, external_id: str, cwd: str | None = None, env=None) -> dict:

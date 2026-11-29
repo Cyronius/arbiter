@@ -3,6 +3,7 @@ import json
 import os
 import sys
 
+from . import bindings
 from .client import Client
 
 
@@ -113,7 +114,7 @@ def parser():
 
     r = sub.add_parser("register", help="Register an independently managed session")
     r.add_argument("name")
-    r.add_argument("--kind", default="external", choices=["external", "codex", "claude", "demo"])
+    r.add_argument("--kind", default="external", choices=["external", "demo", *sorted(bindings.vendors())])
     r.add_argument("--pid", type=int, help="Owner process: the session ends (and releases) when it exits")
     hb = sub.add_parser("heartbeat")
     hb.add_argument("session")
@@ -165,12 +166,22 @@ def parser():
     session_option(ck)
     ck.add_argument("--safe", required=True, action="store_true")
     ck.add_argument("--wait", action="store_true", help="Block until resumed and resources are reacquired")
+    ht = sub.add_parser("host-token", help="Show where a vendor plugin's credential is kept, or replace it")
+    ht.add_argument("vendor")
+    ht.add_argument("--rotate", action="store_true", help="Issue a new token; the plugin reads it after its next refusal")
+    aw = sub.add_parser("answers", help="Show or set what Arbiter does with prompts and questions: manual, rules or judge")
+    aw.add_argument("--mode", choices=["manual", "rules", "judge"])
+    aw.add_argument("--permission", choices=["manual", "rules", "judge", "default"])
+    aw.add_argument("--question", choices=["manual", "rules", "judge", "default"])
+    aw.add_argument("--board", choices=["on", "off"], help="Let a person answer hook-held prompts on the board")
+    aw.add_argument("--session", help="Apply --mode and --board to this one session instead")
+    aw.add_argument("--reset", action="store_true", help="Follow the configuration file again")
     hk = sub.add_parser("hook", help="Lifecycle hook for Claude Code or Codex (reads the event on stdin)")
-    hk.add_argument("provider", choices=["claude", "codex"])
+    hk.add_argument("provider", choices=[v for v in bindings.attachable() if bindings.manifest(v, "attached").binding == "hooks"])
     mcp = sub.add_parser("mcp", help="Expose Arbiter tools over MCP stdio")
     mcp.add_argument("--name", default="external-session")
-    agent = sub.add_parser("agent", help="Launch a managed Codex, Claude or GAIA session")
-    agent.add_argument("provider", choices=["codex", "claude", "gaia"])
+    agent = sub.add_parser("agent", help="Launch a managed agent session: " + ", ".join(bindings.managed()))
+    agent.add_argument("provider", choices=bindings.managed())
     agent.add_argument("prompt")
     agent.add_argument("--name")
     agent.add_argument("--cwd", default=os.getcwd())
@@ -190,12 +201,26 @@ def split_command(argv):
     return argv, []
 
 
+def load_bindings():
+    """Register the third-party bindings the configuration file allows. Built-ins need nothing."""
+    try:
+        from .config import load
+        allow = load()["bindings"]["allow"]
+    except Exception:  # an unreadable config is the daemon's to report; the CLI carries on with the built-ins
+        return
+    try:
+        bindings.discover(allow)
+    except Exception as error:
+        print(f"arbiter: a third-party binding failed to load: {error}", file=sys.stderr)
+
+
 def main(argv=None):
     if os.name == "nt":
         for stream in (sys.stdin, sys.stdout, sys.stderr):
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8")
     argv = sys.argv[1:] if argv is None else argv
+    load_bindings()
     command_argv = []
     if argv and argv[0] == "run":
         argv, command_argv = split_command(argv)
@@ -278,18 +303,48 @@ def dispatch(args, command_argv):
             raise ValueError("not running inside a Claude Code, Codex or Arbiter-managed session")
         s = client.snapshot()["sessions"][sid]
         return print(f"{s['name']} {sid} ({s['kind']}, {s['state']})")
+    if command == "host-token":
+        if args.rotate:
+            return output(client.action("host_token", vendor=args.vendor))
+        from .client import state_dir
+        from .server import host_token_path
+        return print(host_token_path(state_dir(), args.vendor))
+    if command == "answers":
+        if args.session:
+            data = {"session": args.session}
+            if args.reset:
+                data.update(mode=None, board=None)
+            if args.mode:
+                data["mode"] = args.mode
+            if args.board:
+                data["board"] = args.board == "on"
+            return output(client.action("session_answers", **data))
+        if args.reset:
+            return output(client.action("save_answers", settings=None))
+        current = client.snapshot()["answers"]
+        chosen = {key: current[key] for key in ("mode", "permission", "question", "board")}
+        if args.mode:
+            chosen["mode"] = args.mode
+        for key in ("permission", "question"):
+            if getattr(args, key):
+                chosen[key] = "" if getattr(args, key) == "default" else getattr(args, key)
+        if args.board:
+            chosen["board"] = args.board == "on"
+        if chosen == {key: current[key] for key in chosen}:
+            return output(current)
+        return output(client.action("save_answers", settings=chosen))
     if command == "approvals":
         return output([a for a in client.snapshot()["approvals"].values() if a["state"] == "pending"])
     if command in {"answer", "approve", "decline"}:
         a = client.snapshot()["approvals"].get(args.approval)
         if not a:
             raise ValueError("unknown approval")
+        if identity.inside_agent():
+            raise ValueError("Approvals are answered by the operator: use the board, or a terminal outside an agent session.")
         if command == "answer":
-            response = json.loads(args.response)
-        else:
-            from .approvals import confirmation_response
-            response = confirmation_response(a, command == "approve")
-        return output(client.action("approval_answer", session=a["session"], approval=args.approval, response=response))
+            return output(client.action("approval_answer", session=a["session"], approval=args.approval, response=json.loads(args.response)))
+        answer = {"decision": "allow" if command == "approve" else "deny"}
+        return output(client.action("approval_answer", session=a["session"], approval=args.approval, answer=answer))
     if command == "events":
         return output(client.request(f"/api/events?after={args.after}"))
     if command == "register":

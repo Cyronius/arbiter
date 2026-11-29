@@ -6,6 +6,8 @@ import re
 import tomllib
 from pathlib import Path
 
+from . import answers
+
 DEFAULTS = {
     "scheduler": {"preferred_phase_minutes": 10, "auto_approve_inbox": False, "preserve_interactivity": False},
     "guard": {"enabled": True, "wait_inline_s": 240, "pressure": True, "cpu_busy_pct": 95, "read_only": []},
@@ -13,6 +15,10 @@ DEFAULTS = {
     "resource": {},
     "operator": {"provider": "", "model": "", "command": [], "instructions": "",
                  "approve_inbox": False, "manage_resources": False, "reply_messages": False, "review_status": False},
+    # What Arbiter does with a prompt or question a session would put to its user: see answers.py.
+    "answers": answers.DEFAULTS,
+    # Third-party vendor bindings run code in Arbiter's processes, so each one is named here first.
+    "bindings": {"allow": []},
 }
 
 STARTER = """\
@@ -98,6 +104,10 @@ def validate(cfg: dict) -> dict:
             raise ValueError(f"resource.{name}.capacity must be a positive integer")
         if "match" in r:
             re.compile(r["match"])
+    answers.validate(cfg["answers"])
+    allow = cfg["bindings"].get("allow") if isinstance(cfg["bindings"], dict) else None
+    if not isinstance(allow, list) or any(not isinstance(name, str) or not name for name in allow):
+        raise ValueError("bindings.allow must be a list of binding names")
     return cfg
 
 

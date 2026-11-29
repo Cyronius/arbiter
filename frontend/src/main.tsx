@@ -3,9 +3,9 @@ import {createRoot} from 'react-dom/client';
 import {ActionIcon} from './action-icon';
 import {CodeBlock, Markdown} from './markdown';
 import {BoardTabs, tabFromUrl, type BoardTab} from './board-tabs';
-import {Settings} from './settings';
+import {AnswerSettings, Settings} from './settings';
 import {groupingFromUrl, type Grouping} from './grouping';
-import {action, api, ApiError, confirmationResponse, errorText, terminal, type BoardState, type BoardSettings, type Message, type Session} from './model';
+import {action, api, ApiError, errorText, terminal, type BoardState, type BoardSettings, type Message, type Session} from './model';
 import {Approvals, Capacity, Feed, Reservations, Resources, Sessions} from './panels';
 
 function useBoard() {
@@ -416,7 +416,8 @@ function App() {
         resources: <Resources state={state} reservations={reservations} name={name}/>,
         messages: <Feed kind="messages" messages={messages} decisions={[]} name={name}/>,
         operator: <Feed kind="operator" messages={[]} decisions={decisions} name={name} provider={provider || undefined}/>,
-        settings: state.settings ? <Settings current={state.settings} onSaved={updateSettings}/> :
+        settings: state.settings ? <Settings current={state.settings} onSaved={updateSettings}>
+          {state.answers && <AnswerSettings current={state.answers} onSaved={() => refresh.current()}/>}</Settings> :
           <p className="empty">Settings are unavailable on this daemon version.</p>,
       }}</BoardTabs>}
     </main>
@@ -429,5 +430,4 @@ function App() {
 }
 
 // Keep the browser and CLI approval response parity test pointed at the shipped code.
-Object.assign(globalThis, {ArbiterApprovals: {response: confirmationResponse}});
 if (typeof document !== 'undefined') createRoot(document.getElementById('root')!).render(<App/>);

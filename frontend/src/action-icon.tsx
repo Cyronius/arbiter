@@ -15,6 +15,7 @@ const paths = {
   release: 'M6 6h12v12H6z',
   copy: 'M9 9h11v11H9z M5 15H4V4h11v1',
   check: 'M5 12.5l4.5 4.5L19 7.5',
+  board: 'M4 5h16v11H4z M9 20h6 M12 16v4 M8.5 10.5l2.5 2.5 4.5-5',
 } as const;
 
 export function ActionIcon({icon, label, className, type = 'button', ...button}: ButtonHTMLAttributes<HTMLButtonElement> & {

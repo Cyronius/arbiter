@@ -1,6 +1,3 @@
-import json
-import shutil
-import subprocess
 import unittest
 from pathlib import Path
 
@@ -32,15 +29,14 @@ class ApprovalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             confirmation_response({"method": "unknown"}, True)
 
-    @unittest.skipUnless(shutil.which("node"), "Node required for browser response check")
-    def test_browser_and_cli_construct_the_same_responses(self):
-        source = str(Path(__file__).resolve().parents[1] / "arbiter/static/app.js")
+    def test_the_board_carries_no_vendor_shapes_and_the_daemon_builds_each_response(self):
+        bundle = (Path(__file__).resolve().parents[1] / "arbiter/static/app.js").read_text(encoding="utf-8")
+        for shape in ("requestApproval", "can_use_tool", "needs_confirmation", "updatedInput", "hookSpecificOutput", "optionId"):
+            self.assertNotIn(shape, bundle)
+        self.assertIn("approval_answer", bundle)
         fixtures = [report_request(), {"method": "item/fileChange/requestApproval"},
                     {"method": "claude/can_use_tool", "params": {"input": {"command": "pwd"}}}]
-        code = """const fs=require('node:fs'),vm=require('node:vm');
-const context={};vm.createContext(context);
-vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),context);
-const fixtures=JSON.parse(fs.readFileSync(0,'utf8'));
-process.stdout.write(JSON.stringify(fixtures.map(a=>[true,false].map(allow=>context.ArbiterApprovals.response(a,allow)))));"""
-        p = subprocess.run(["node", "-e", code, source], input=json.dumps(fixtures), capture_output=True, text=True, check=True)
-        self.assertEqual(json.loads(p.stdout), [[confirmation_response(a, allow) for allow in (True, False)] for a in fixtures])
+        expected = [[{"action": "accept", "content": {}}, {"action": "decline", "content": None}],
+                    [{"decision": "accept"}, {"decision": "decline"}],
+                    [{"behavior": "allow", "updatedInput": {"command": "pwd"}}, {"behavior": "deny", "message": "Denied from Arbiter"}]]
+        self.assertEqual([[confirmation_response(a, allow) for allow in (True, False)] for a in fixtures], expected)

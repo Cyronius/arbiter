@@ -72,6 +72,9 @@ def prompt_detail(data: dict) -> str:
     return detail[:500]
 
 
+# Tools whose whole purpose is to put a question to the user. A hook answers them through PreToolUse.
+QUESTION_TOOLS = {"AskUserQuestion", "ExitPlanMode"}
+
 # Claude Code notifications that mean a dialog is waiting for the person at the terminal.
 # Permission dialogs arrive through PermissionRequest, which identifies the call.
 WAITING_NOTIFICATIONS = {"elicitation_dialog": "input"}
@@ -120,16 +123,27 @@ class Hook:
             out = self.ask(collect=True)
             text = INSTRUCTIONS.format(name=out["name"], sid=out["session"], phase=phase_guidance(out.get("preferred_phase_minutes", 10)))
             return respond(self.provider, e, context="\n\n".join(filter(None, [text, inbox_text(out.get("inbox"))])))
+        if e == "PreToolUse" and self.data.get("tool_name") in QUESTION_TOOLS:
+            if self.managed:
+                return None
+            return self.request("hook/PreToolUse", {"tool_name": self.data["tool_name"], "tool_input": self.data.get("tool_input")})
+        if e == "Elicitation":
+            if self.managed:
+                return None
+            fields = ("mcp_server_name", "message", "mode", "url", "requested_schema")
+            return self.request("hook/Elicitation", {key: self.data[key] for key in fields if key in self.data},
+                                {"kind": "input", "key": "notification-input", "detail": str(self.data.get("message") or "")[:500]})
         if e == "PreToolUse":
             command = command_of(self.data.get("tool_input"))
             if command is None:
                 return respond(self.provider, e, context=inbox_text(self.ask(collect=True).get("inbox")))
             return self.guard(command)
         if e == "PermissionRequest":
-            # Advisory only: print nothing, so the provider shows its own dialog unchanged.
-            if not self.managed:
-                self.ask(attention={"kind": "permission", "key": prompt_key(self.data), "detail": prompt_detail(self.data)})
-            return None
+            # A managed child's prompts reach Arbiter through its supervisor instead.
+            if self.managed:
+                return None
+            return self.request("hook/PermissionRequest", {"tool_name": self.data.get("tool_name"), "tool_input": self.data.get("tool_input")},
+                                {"kind": "permission", "key": prompt_key(self.data), "detail": prompt_detail(self.data)})
         if e == "Notification":
             kind = WAITING_NOTIFICATIONS.get(self.data.get("notification_type"))
             if kind and not self.managed:
@@ -148,6 +162,28 @@ class Hook:
                 text = ("[Arbiter] A pause was requested for this session. If any resource-using commands are still running "
                         "(including background ones), stop them; then run `arbiter checkpoint --safe '<what you finished>'`.")
             return respond(self.provider, e, block=text) if text else None
+        return None
+
+    def request(self, method: str, params: dict, attention: dict | None = None) -> dict | None:
+        """Send a prompt to Arbiter. Returns the vendor's hook output if Arbiter answers it, else None.
+
+        Printing nothing leaves the prompt to the vendor's own dialog, which is also what happens when
+        the daemon is unreachable or nobody answers within the hold it asked for.
+        """
+        extra = {"attention": attention} if attention else {}
+        out = self.ask(request={"method": method, "params": params, "key": prompt_key(self.data)}, **extra).get("request") or {}
+        if out.get("response"):
+            return out["response"]
+        if not out.get("approval") or not out.get("hold_s"):
+            return None
+        deadline, cursor = time.monotonic() + out["hold_s"], None
+        while time.monotonic() < deadline:
+            state = self.client.snapshot(wait=cursor)
+            cursor = state["cursor"]
+            approval = state["approvals"].get(out["approval"])
+            if not approval or approval["state"] != "pending":
+                return approval.get("response") if approval and approval["state"] == "answered" else None
+        self.ask(request_expired=out["approval"], **extra)
         return None
 
     def guard(self, command: str) -> dict | None:
@@ -177,9 +213,10 @@ def main(provider: str) -> int:
         data = json.load(sys.stdin.buffer if hasattr(sys.stdin, "buffer") else sys.stdin)
         if not isinstance(data, dict) or not data.get("session_id"):
             return 0
-        # Advisory events must finish well inside their 5-second hook timeout.
-        advisory = data.get("hook_event_name") in {"PermissionRequest", "Notification"}
-        client = Client(patient=0, timeout=3 if advisory else 15)
+        # A prompt or question must reach the person quickly when the daemon is slow: the first request
+        # gets three seconds. A hook then waits longer only if the daemon asked it to hold.
+        brief = data.get("hook_event_name") in {"PermissionRequest", "Notification", "Elicitation"} or data.get("tool_name") in QUESTION_TOOLS
+        client = Client(patient=0, timeout=3 if brief else 15)
         result = Hook(provider, data, client).run()
         if result:
             print(json.dumps(result))

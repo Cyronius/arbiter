@@ -1,5 +1,5 @@
-import {useState, type FormEvent} from 'react';
-import {api, errorText, type BoardSettings, type OperatorSettings, type SettingsValues} from './model';
+import {useState, type FormEvent, type ReactNode} from 'react';
+import {api, errorText, type AnswerMode, type AnswerSummary, type BoardSettings, type OperatorSettings, type SettingsValues} from './model';
 
 function operatorFields({provider, model, manage_resources, approve_inbox, reply_messages, review_status, instructions}: OperatorSettings): OperatorSettings {
   return {provider, model, manage_resources, approve_inbox, reply_messages, review_status, instructions};
@@ -17,7 +17,7 @@ const operatorOptions = [
   ['review_status', 'Review status changes', 'Flag significant changes in Operator decisions.'],
 ] as const;
 
-export function Settings({current, onSaved}: {current: BoardSettings; onSaved: (next: BoardSettings) => void}) {
+export function Settings({current, onSaved, children}: {current: BoardSettings; onSaved: (next: BoardSettings) => void; children?: ReactNode}) {
   const [draft, setDraft] = useState<{base: BoardSettings; fields: SettingsValues}>();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{message: string; error?: boolean}>();
@@ -73,6 +73,7 @@ export function Settings({current, onSaved}: {current: BoardSettings; onSaved: (
   return <section className="panel settings" aria-labelledby="settings-heading">
     <h2 className="visually-hidden" id="settings-heading">Settings</h2>
     <div className="settings-layout">
+      <div>
       <form onSubmit={submit}>
         <fieldset className="settings-group" disabled={busy}>
           <legend>Scheduler rules · No model required</legend>
@@ -143,6 +144,8 @@ export function Settings({current, onSaved}: {current: BoardSettings; onSaved: (
           <small>{dirty ? 'Unsaved changes' : current.overridden ? 'Saved on this machine' : 'Using configuration file defaults'}</small>
         </div>
       </form>
+      {children}
+      </div>
       <aside className="appearance">
         <h3>Appearance</h3>
         <label>Board theme<select disabled defaultValue="observatory"><option value="observatory">Observatory · Dark</option></select></label>
@@ -150,4 +153,70 @@ export function Settings({current, onSaved}: {current: BoardSettings; onSaved: (
       </aside>
     </div>
   </section>;
+}
+
+const answerModes: readonly [AnswerMode, string][] = [
+  ['manual', 'Manual'],
+  ['rules', 'Rules'],
+  ['judge', 'Judge'],
+];
+type AnswerFields = Pick<AnswerSummary, 'mode' | 'permission' | 'question' | 'board'>;
+
+/** What Arbiter does when a session stops to ask its user something. */
+export function AnswerSettings({current, onSaved}: {current: AnswerSummary; onSaved: () => void}) {
+  const saved: AnswerFields = {mode: current.mode, permission: current.permission, question: current.question, board: current.board};
+  const [draft, setDraft] = useState<AnswerFields>();
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{message: string; error?: boolean}>();
+  const fields = draft ?? saved;
+  const dirty = JSON.stringify(fields) !== JSON.stringify(saved);
+  const usesJudge = [fields.mode, fields.permission, fields.question].includes('judge');
+
+  async function save(settings: AnswerFields | null) {
+    setBusy(true);
+    setFeedback(undefined);
+    try {
+      await api('/api/action', {action: 'save_answers', data: {settings}});
+      setDraft(undefined);
+      setFeedback({message: settings ? 'Answer settings saved.' : 'Configuration file settings restored.'});
+      onSaved();
+    } catch (error) {
+      setFeedback({message: errorText(error), error: true});
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const choice = (key: 'permission' | 'question', label: string) => <label>{label}
+    <select value={fields[key]} onChange={e => setDraft({...fields, [key]: e.target.value as AnswerMode | ''})}>
+      <option value="">Same as the default</option>
+      {answerModes.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+    </select></label>;
+
+  return <form className="answer-settings" onSubmit={(event: FormEvent) => {event.preventDefault(); if (!busy && dirty) void save(fields);}}>
+      <fieldset className="settings-group" disabled={busy}>
+        <legend>Prompts and questions</legend>
+        <p className="settings-help">What Arbiter does when a session stops to ask its user something. Manual leaves it to a person.
+          Rules answers what a rule in the configuration file matches; {current.rules === 1 ? '1 rule is' : `${current.rules} rules are`} loaded.
+          Judge asks a model about what no rule decides.</p>
+        <div className="model-fields answer-fields">
+          <label>Default
+            <select value={fields.mode} onChange={e => setDraft({...fields, mode: e.target.value as AnswerMode})}>
+              {answerModes.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+            </select></label>
+          {choice('permission', 'Permission prompts')}
+          {choice('question', 'Questions')}
+        </div>
+        {usesJudge && !current.judge_available && <p className="notice">The judge needs an operator provider. Until one is chosen, these requests go to a person.</p>}
+        <label className="event-option"><input type="checkbox" checked={fields.board} onChange={e => setDraft({...fields, board: e.target.checked})}/>
+          <span><strong>Answer held prompts on this board</strong><small>Claude Code and Codex hold a prompt for up to {current.approval_wait_s} seconds
+            while it waits here, and show it in the terminal afterwards. OpenCode prompts always appear here and in the session.</small></span></label>
+      </fieldset>
+      {feedback && <p className={feedback.error ? 'notice' : 'settings-result'} role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
+      <div className="settings-actions">
+        <button type="submit" className="primary" disabled={busy || !dirty}>{busy ? 'Saving…' : 'Save answer settings'}</button>
+        {current.overridden && <button type="button" disabled={busy} onClick={() => void save(null)}>Use configuration file</button>}
+        <small>{dirty ? 'Unsaved changes' : current.overridden ? 'Saved on this machine' : 'Using configuration file defaults'}</small>
+      </div>
+    </form>;
 }

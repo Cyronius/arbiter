@@ -15,20 +15,18 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import guard, operator, recovery, transcripts
+from . import answers, approvals, bindings, guard, operator, recovery, transcripts
 from .config import Config, phase_guidance, validate_operator, validate_phase_minutes
 from .system import Probe, boot
 
 TERMINAL = {"finished", "failed"}
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 PRUNE_INTERVAL = 600
 DISK_INTERVAL = 15
 QUEUE_PROTECTION_S = 30
 SHORT_PHASE_S = 600
 STALE_CHECK_TIMEOUT_S = 60
 STALE_CHECK_COOLDOWN_S = 300
-KINDS = {"external", "codex", "claude", "gaia", "job", "hold", "demo"}
-PROVIDERS = {"codex", "claude", "gaia"}
 OPERATOR_FIELDS = ("provider", "model", "manage_resources", "approve_inbox", "reply_messages", "review_status", "instructions")
 SCHEDULER_SWITCHES = ("auto_approve_inbox", "preserve_interactivity")
 ACTIVE = {"requested", "granted", "suspended"}
@@ -147,19 +145,24 @@ class Store:
                 if s.get("pid") and "boot_id" not in s:
                     # The old schema has only a start tick. A session created before this boot has no surviving PID.
                     s["boot_id"] = "previous boot" if s["created"] < self.booted_at else self.boot_id
-                if s["kind"] not in PROVIDERS or s.get("external_id"):
+                if s["kind"] not in bindings.vendors() or s.get("external_id"):
                     continue
                 for (body,) in self.db.execute("SELECT body FROM events WHERE session=? AND kind='session.status' ORDER BY id", (s["id"],)):
                     line = json.loads(body).get("text", "")
                     match = re.fullmatch(s["kind"].capitalize() + r" conversation (\S+)", line)
-                    if match and transcripts.valid_id(match[1], s["kind"]):
+                    if match and bindings.valid_id(match[1], s["kind"]):
                         s.update(provider=s["kind"], external_id=match[1])
                         break
             for s in state["sessions"].values():
-                if s["kind"] in PROVIDERS and transcripts.valid_id(s.get("external_id"), s["kind"]) and not os.path.isabs(s["cwd"]):
+                if s["kind"] in bindings.vendors() and bindings.valid_id(s.get("external_id"), s["kind"]) and not os.path.isabs(s["cwd"]):
                     cwd = transcripts.initial_cwd(s["kind"], s["external_id"])
                     if cwd:
                         s["cwd"] = cwd
+        if version < 4:
+            # 3 -> 4: capabilities use the namespaced vocabulary. Finished sessions are rewritten too,
+            # because a recovery claim copies its predecessor's capabilities.
+            for s in state["sessions"].values():
+                s["capabilities"] = bindings.upgrade(s.get("capabilities", []))
         state["schema_version"] = SCHEMA_VERSION
 
     def emit(self, event_type: str, actor: str | None = None, **body) -> None:
@@ -323,6 +326,20 @@ class Store:
         elif s["state"] != "stale" and mono - self.beats.setdefault(s["id"], mono) > self.stale_seconds:
             self.mark_stale(s, "the Codex app server cannot be reached; reservations retained")
 
+    def check_plugin_host(self, s: dict, now: float, mono: float) -> None:
+        """A conversation a vendor plugin attached lives by that plugin's heartbeat.
+
+        When the heartbeat stops the host has unloaded the conversation, is reloading, or is gone. That is
+        not the user closing it, so nothing is released early: the session ends only once it holds nothing.
+        """
+        if mono - self.beats.setdefault(s["id"], mono) <= self.stale_seconds:
+            return
+        self.mark_stale(s, "its host stopped reporting; reservations retained")
+        held = any(r["state"] in ACTIVE and self.family(self.session(r["session"])) == s["id"] for r in self.state["reservations"].values())
+        children = any(c.get("parent") == s["id"] and c["state"] not in TERMINAL for c in self.state["sessions"].values())
+        if not held and not children and not self.workers_alive(s):
+            self.end(s, now, failed=False, status="Its host unloaded the conversation")
+
     def workers_alive(self, s):
         if s.get("boot_id", self.boot_id) != self.boot_id:
             return False
@@ -335,7 +352,7 @@ class Store:
     def _g_register(self, d: dict, now: float) -> dict:
         sid = ident("s")
         kind = d.get("kind", "external")
-        if kind not in KINDS:
+        if kind not in bindings.kinds():
             raise ValueError("unknown session kind")
         cwd = d.get("cwd", "")
         if not isinstance(cwd, str) or len(cwd) > 1000:
@@ -346,7 +363,8 @@ class Store:
         s = {"id": sid, "name": text(d.get("name"), "name", 100), "kind": kind,
              "state": "running", "created": now, "heartbeat": now, "status": optional_text(d.get("status"), "status") or "Registered",
              "cwd": cwd, "preemptible": bool(d.get("preemptible", False)), "yields": bool(d.get("yields", False)),
-             "capabilities": [text(c, "capability", 100) for c in capabilities], "token": secrets.token_urlsafe(32)}
+             # A wrapper started before an upgrade may still send the old capability names.
+             "capabilities": bindings.upgrade(text(c, "capability", 100) for c in capabilities), "token": secrets.token_urlsafe(32)}
         if d.get("parent"):
             parent = self.live(d["parent"])
             s["parent"] = self.family(parent)
@@ -358,7 +376,7 @@ class Store:
                 raise ValueError("owner process is not running")
             s["pid"], s["pid_start"], s["boot_id"] = pid, started, self.boot_id
         if d.get("provider") is not None:
-            if d["provider"] not in PROVIDERS:
+            if d["provider"] not in bindings.vendors():
                 raise ValueError("unknown provider")
             s["provider"], s["external_id"] = d["provider"], text(d.get("external_id"), "external_id", 200)
         if "launch" in d:
@@ -375,14 +393,12 @@ class Store:
     def _g_attach(self, d: dict, now: float) -> dict:
         """Find or register the Arbiter session of an existing Claude Code or Codex conversation."""
         provider, external = d.get("provider"), text(d.get("external_id"), "external_id", 200)
-        if provider not in PROVIDERS:
+        if provider not in bindings.vendors():
             raise ValueError("unknown provider")
         pid = d.get("pid")
-        sessions = self.state["sessions"].values()
-        found = next((s for s in sessions if s["state"] not in TERMINAL and s.get("provider") == provider
-                      and s.get("external_id") == external), None)
+        found = self.conversation_session(provider, external)
         if found:
-            if pid and pid != found.get("pid") and "hook" in found["capabilities"]:
+            if pid and pid != found.get("pid") and "session.attach" in found["capabilities"]:
                 started = self.probe.start_time(pid)
                 if self.probe.alive(pid, started):
                     found["pid"], found["pid_start"], found["boot_id"] = pid, started, self.boot_id
@@ -391,14 +407,21 @@ class Store:
             self.revive(found, "conversation is active again")
             return found
         cwd = d.get("cwd") or ""
-        name = d.get("name") or f"{os.path.basename(cwd.rstrip('/')) or provider}-{external.replace('-', '')[:4]}"
+        # Name it after its directory and the start of its ID, past a vendor prefix such as "ses_".
+        name = d.get("name") or f"{os.path.basename(cwd.rstrip('/')) or provider}-{external.rpartition('_')[2].replace('-', '')[:4]}"
         # One process may host several conversations (Codex app-server threads, /clear in Claude Code),
         # so a new conversation never replaces another; each ends on its own SessionEnd or process exit.
         s = self._g_register({"name": name[:100], "kind": provider, "cwd": cwd, "pid": pid, "provider": provider,
-                              "external_id": external, "capabilities": ["hook", "cli"], "status": "Attached"}, now)
+                              "external_id": external, "capabilities": bindings.capabilities(provider, "attached"),
+                              "status": "Attached"}, now)
         if provider == "codex" and not pid and self.codex_hosts(s):
             self.host_on_codex(s, time.monotonic())
         return s
+
+    def conversation_session(self, provider, external) -> dict | None:
+        """The live session of a vendor conversation, or of the conversation that started this subagent."""
+        return next((s for s in self.state["sessions"].values() if s["state"] not in TERMINAL and s.get("provider") == provider
+                     and (s.get("external_id") == external or external in s.get("aliases", ()))), None)
 
     def _g_hook(self, d: dict, now: float) -> dict:
         """One round trip for a lifecycle hook: identify the session, guard a command, deliver the inbox."""
@@ -406,12 +429,29 @@ class Store:
             s = self.live(d["session"])
             s["heartbeat"] = now
             self.beats[s["id"]] = time.monotonic()
-            if not s.get("external_id") and d.get("provider") == s["kind"] and s["kind"] in PROVIDERS:
-                if transcripts.valid_id(d.get("external_id"), s["kind"]):
+            if not s.get("external_id") and d.get("provider") == s["kind"] and s["kind"] in bindings.vendors():
+                if bindings.valid_id(d.get("external_id"), s["kind"]):
                     self._a_conversation(s, {"provider": s["kind"], "external_id": d["external_id"]}, now)
+        elif d.get("existing") and not self.conversation_session(d.get("provider"), d.get("external_id")):
+            return {"session": None}  # a host asking after a conversation it attached earlier; it has since ended
         else:
             s = self._g_attach(d, now)
+        if d.get("aliases"):
+            # Subagent conversations act as the conversation that started them.
+            aliases = [text(a, "alias", 200) for a in d["aliases"]] if isinstance(d["aliases"], list) else []
+            merged = list(dict.fromkeys([*s.get("aliases", []), *aliases]))[-64:]
+            if merged != s.get("aliases"):
+                s["aliases"] = merged
+                self.emit("session.alias", s["id"], aliases=aliases)  # an event, so the change is committed
         out = {"session": s["id"], "name": s["name"], "preferred_phase_minutes": self.preferred_phase_minutes()}
+        if d.get("request_expired"):
+            self.expire_request(s, d["request_expired"], now, "No answer in time; left to the session's own prompt")
+        if d.get("request_withdrawn"):
+            self.expire_request(s, d["request_withdrawn"], now, "Answered in the session itself")
+        if d.get("request") is not None:
+            out["request"] = self.hook_request(s, d, now)
+            if out["request"].get("approval"):
+                d = {k: v for k, v in d.items() if k != "attention"}  # the approval marks the session instead
         self.hook_attention(s, d, now)
         if d.get("event") == "end":
             if self.workers_alive(s):
@@ -457,6 +497,10 @@ class Store:
         allow = {"decision": "allow", "wait_inline_s": g["wait_inline_s"]}
         if not g["enabled"]:
             return allow
+        if guard.answers_approval(command):
+            return {"decision": "deny", "resources": [], "reason": (
+                "Approvals are answered by the operator, on the board or from a terminal outside an agent session, "
+                "never by the session that asked.")}
         light = guard.read_only(command, set(g.get("read_only", [])))
         self_gated = guard.wrapped(command)
         if s["state"] == "draining" and not light and not self_gated:
@@ -559,6 +603,8 @@ class Store:
                 self.check_owner(s, now, mono)
             elif s.get("hosted") == "codex":
                 self.check_hosted(s, now, mono)
+            elif "transport.plugin-rpc" in s.get("capabilities", ()):
+                self.check_plugin_host(s, now, mono)
             elif s["kind"] == "hold":
                 stale_at = min((r["stale_at"] for r in self.state["reservations"].values()
                                 if r["session"] == s["id"] and r["state"] in ACTIVE and r.get("stale_at")), default=None)
@@ -567,6 +613,15 @@ class Store:
                              event="session.expired")
             elif not s.get("dispatch_pending") and s["state"] != "stale" and mono - self.beats.setdefault(s["id"], mono) > self.stale_seconds:
                 self.mark_stale(s, "heartbeat expired; reservations retained")
+        for a in self.state["approvals"].values():
+            if a["state"] != "pending":
+                continue
+            if a.get("judge") == "pending" and now > a["judge_deadline"]:
+                a["judge"] = "deferred"
+                a["judge_reason"] = "The judge did not answer in time"
+            if a.get("hold_until") and now > a["hold_until"] + 10:
+                # The hook that would have delivered an answer is gone; its vendor shows its own prompt.
+                self.close_approvals(a["session"], "expired", "No answer in time; left to the session's own prompt", now, request=a["id"])
         for c in self.state["commands"].values():
             # An overdue check that never reached a hook remains available for delivery.
             if c["state"] == "pending" and c.get("source") == "stale_check":
@@ -641,7 +696,7 @@ class Store:
 
     def _a_report(self, s: dict, d: dict, now: float) -> dict:
         s["status"] = text(d.get("status"), "status")
-        if s["kind"] in PROVIDERS:
+        if s["kind"] in bindings.vendors():
             s["last_report"] = s["status"]
         if d.get("checkpoint"):
             s["checkpoint"] = text(d["checkpoint"], "checkpoint")
@@ -691,7 +746,8 @@ class Store:
 
     def terminal_action(self, s):
         if s["state"] in TERMINAL:
-            if s["kind"] in {"claude", "codex"} and not s.get("successor") and not recovery.unavailable(
+            attached = bindings.manifest(s["kind"], "attached")
+            if attached and attached.resume and not s.get("successor") and not recovery.unavailable(
                     self, s, inspect_files=False, terminal=True):
                 return "resume-terminal"
         elif (s.get("terminal_ready") and s.get("pid") and s.get("boot_id") == self.boot_id
@@ -713,7 +769,7 @@ class Store:
         s = self.check_terminal(d["session"], "resume-terminal")
         child = self._g_register({"name": s["name"], "kind": s["kind"], "provider": s["kind"],
                                   "external_id": s["external_id"], "cwd": s["cwd"], "pid": d["pid"],
-                                  "capabilities": ["hook", "cli", "interactive-terminal"]}, now)
+                                  "capabilities": [*bindings.capabilities(s["kind"], "attached"), "terminal.interactive"]}, now)
         child.update(predecessor=s["id"], original=s.get("original", s["id"]))
         s["successor"] = child["id"]
         return child
@@ -730,8 +786,8 @@ class Store:
         s = self.session(d.get("session"))
         if d.get("recovery_action") == "rerun-command" and s["kind"] != "job":
             raise ValueError("Rerun command requires a recorded shell job")
-        if d.get("recovery_action") == "resume-conversation" and s["kind"] not in PROVIDERS:
-            raise ValueError("Resume conversation requires a managed Claude or Codex session")
+        if d.get("recovery_action") == "resume-conversation" and s["kind"] not in bindings.vendors():
+            raise ValueError("Resume conversation requires a managed agent session")
         if s.get("successor"):
             return {"id": s["successor"]}
         return self.claim_recovery(s, now, automatic=False, confirm_unknown=d.get("confirm_unknown") is True)
@@ -805,7 +861,7 @@ class Store:
 
     def _a_conversation(self, s: dict, d: dict, now: float) -> dict:
         provider, external_id = d.get("provider"), d.get("external_id")
-        if provider not in PROVIDERS or s["kind"] != provider or not transcripts.valid_id(external_id, provider):
+        if provider not in bindings.vendors() or s["kind"] != provider or not bindings.valid_id(external_id, provider):
             raise ValueError("invalid provider conversation")
         if s.get("predecessor") and s.get("external_id") != external_id:
             raise ValueError("Recovered provider conversation ID changed")
@@ -851,10 +907,16 @@ class Store:
         # real resource request. Swap them in the same scheduler transaction.
         initial = self.state["reservations"].get(s.get("recovery_reservation"))
         if (initial and initial.get("admission_only") and initial["state"] == "granted"
-                and s["kind"] in PROVIDERS and not s.get("dispatch_pending")):
+                and s["kind"] in bindings.vendors() and not s.get("dispatch_pending")):
             self._a_release(s, {"reservation": initial["id"]}, now)
         # One atomic bundle per session avoids hold-and-wait deadlocks.
-        if any(r["session"] == sid and r["state"] in ACTIVE for r in self.state["reservations"].values()):
+        held = [r for r in self.state["reservations"].values() if r["session"] == sid and r["state"] in ACTIVE]
+        if held:
+            # A caller whose first request timed out asks again. The same bundle is the same reservation.
+            asked = (cpu, mem, exclusive, measure, disk_gb)
+            same = next((r for r in held if (r["cpu"], r["memory_mb"], r["exclusive"], bool(r.get("measure")), r.get("disk_gb", 0)) == asked), None)
+            if same and not admission_only and not same.get("admission_only"):
+                return same
             raise ValueError("release existing resource bundle before requesting another")
         rid = ident("r")
         r = {"id": rid, "session": sid, "cpu": cpu, "memory_mb": mem, "exclusive": exclusive,
@@ -1007,10 +1069,13 @@ class Store:
 
     def _a_checkpoint(self, s: dict, d: dict, now: float) -> dict:
         sid = s["id"]
-        if s["state"] != "draining":
-            raise ValueError("no pending pause request")
         if d.get("safe") is not True:
             raise ValueError("confirm all resource-using work has stopped with safe=true")
+        if s["state"] == "paused":
+            # The checkpoint already took effect and its caller is asking again after a timeout.
+            return {"ok": True, "state": "paused"}
+        if s["state"] != "draining":
+            raise ValueError("no pending pause request")
         if s["kind"] == "job" and self.workers_alive(s):
             raise ValueError("Tracked work is still running; its reservation is retained")
         s["status"] = text(d.get("status"), "checkpoint status")
@@ -1061,7 +1126,7 @@ class Store:
         s["status"] = status
         for r in self.state["reservations"].values():
             if r["session"] == sid and r["state"] != "released":
-                if s["kind"] in PROVIDERS and (r["cpu"] or r["memory_mb"] or r["exclusive"] or r.get("measure") or r.get("disk_gb")):
+                if s["kind"] in bindings.vendors() and (r["cpu"] or r["memory_mb"] or r["exclusive"] or r.get("measure") or r.get("disk_gb")):
                     s["last_bundle"] = {key: r[key] for key in ("cpu", "memory_mb", "exclusive", "priority", "label", "measure", "disk_gb", "disk_path") if key in r}
                     if r.get("duration_s"):
                         s["last_bundle"]["eta"] = r["duration_s"]
@@ -1126,14 +1191,163 @@ class Store:
         aid = ident("a")
         approval = {"id": aid, "session": s["id"], "method": text(d.get("method"), "method", 200),
                     "params": params, "state": "pending", "created": now}
+        approval["prompt"] = approvals.prompt(approval["method"], params)
         self.state["approvals"][aid] = approval
         self.emit("approval.requested", s["id"], approval=aid, method=approval["method"], params=params)
-        if not self.config.error and self.scheduler_switch("auto_approve_inbox"):
+        self.apply_policy(s, approval, self.policy(s, approval), now)
+        return approval
+
+    # -- answer policy -------------------------------------------------------------
+
+    def answer_settings(self) -> dict:
+        """The `[answers]` table with the board's overrides for the modes and board answering."""
+        return {**self.config["answers"], **self.state.get("answer_settings", {})}
+
+    def board_answers(self, s: dict) -> bool:
+        """Whether a person may answer this session's prompts on the board while a hook holds them."""
+        chosen = s.get("answers", {}).get("board")
+        return self.answer_settings()["board"] if chosen is None else chosen
+
+    def policy(self, s: dict, approval: dict) -> dict:
+        """What Arbiter itself does with a request, before anyone is asked: an answer, the judge, or nothing."""
+        if self.config.error:
+            return {}
+        # The two automatic answers that predate the policy keep their switches and names.
+        if self.scheduler_switch("auto_approve_inbox"):
             response = operator.inbox_response(approval)
             if response is not None:
-                self._a_approval_answer(s, {"approval": aid, "response": response}, now)
-                self.emit("approval.auto_approved", s["id"], approval=aid, rule="inbox_read")
-        return approval
+                return {"response": response, "auto": {"by": "rule", "rule": "inbox_read"}}
+        prompt, settings = approval["prompt"], self.answer_settings()
+        mode = answers.mode_for(settings, s, prompt)
+        if mode == "manual" or not answers.answerable(prompt):
+            return {}
+        decided = answers.decide(settings["rule"], s, bindings.mode_of(s) or "managed", prompt)
+        if decided:
+            rule, answer = decided
+            if answer is None:
+                return {"manual": answers.rule_name(rule)}
+            try:
+                return {"response": approvals.response(approval, answer), "answer": answer,
+                        "auto": {"by": "rule", "rule": answers.rule_name(rule), "decision": answer["decision"]}}
+            except ValueError:
+                return {}
+        if mode == "judge" and self.operator_policy()["provider"]:
+            return {"judge": True}
+        return {}
+
+    def apply_policy(self, s: dict, approval: dict, verdict: dict, now: float) -> None:
+        if "response" in verdict:
+            self._a_approval_answer(s, {"approval": approval["id"], "response": verdict["response"]}, now)
+            approval["auto"] = verdict["auto"]
+            if "answer" in verdict:
+                approval["answer"] = verdict["answer"]
+            self.emit("approval.auto_approved" if verdict["auto"].get("decision", "allow") == "allow" else "approval.auto_denied",
+                      s["id"], approval=approval["id"], rule=verdict["auto"]["rule"])
+        elif verdict.get("manual"):
+            approval["manual"] = verdict["manual"]
+        elif verdict.get("judge"):
+            approval["judge"] = "pending"
+            approval["judge_deadline"] = now + self.answer_settings()["judge_timeout_s"]
+
+    def _g_save_answers(self, d: dict, now: float) -> dict:
+        """The operator's board overrides for the answer modes. `None` restores the configuration file."""
+        values = d.get("settings")
+        if values is None:
+            self.state.pop("answer_settings", None)
+        else:
+            if not isinstance(values, dict) or set(values) - {"mode", "permission", "question", "board"}:
+                raise ValueError("Expected mode, permission, question and board")
+            answers.validate({**self.config["answers"], **values})
+            self.state["answer_settings"] = values
+        self.emit("settings.changed")
+        return self.answer_summary()
+
+    def _g_session_answers(self, d: dict, now: float) -> dict:
+        """Override the answer mode or board answering for one session. `None` follows the default again."""
+        s = self.live(d.get("session"))
+        chosen = dict(s.get("answers", {}))
+        for key, allowed in (("mode", answers.MODES), ("board", (True, False))):
+            if key in d:
+                if d[key] is None:
+                    chosen.pop(key, None)
+                elif d[key] in allowed and type(d[key]) is type(allowed[0]):
+                    chosen[key] = d[key]
+                else:
+                    raise ValueError(f"invalid {key}")
+        if chosen:
+            s["answers"] = chosen
+        else:
+            s.pop("answers", None)
+        self.emit("session.answers", s["id"], **chosen)
+        return {"ok": True, "answers": chosen}
+
+    def answer_summary(self) -> dict:
+        settings = self.answer_settings()
+        return {**{key: settings[key] for key in ("mode", "permission", "question", "board", "approval_wait_s", "judge_timeout_s")},
+                "rules": len(settings["rule"]), "judge_available": bool(self.operator_policy()["provider"]) and not self.config.error,
+                "overridden": "answer_settings" in self.state}
+
+    def _g_judge_decision(self, d: dict, now: float) -> dict:
+        """Record what the judge said about one request. Only the daemon's own judge thread applies this."""
+        a = self.state["approvals"].get(d.get("approval"))
+        if not a or a["state"] != "pending" or a.get("judge") != "pending":
+            raise ValueError("this request is no longer waiting for the judge")
+        s = self.live(a["session"])
+        policy = self.operator_policy()
+        record = {"action": "judge", "target": a["id"], "session": s["id"], "reason": text(d.get("reason"), "judge reason", 500),
+                  "provider": policy["provider"], "model": policy["model"], "created": now}
+        answer = d.get("answer")
+        if answer is None:
+            a["judge"] = "deferred"
+            a["judge_reason"] = record["reason"]
+            record["decision"] = "defer"
+        else:
+            response = approvals.response(a, answer)
+            self._a_approval_answer(s, {"approval": a["id"], "response": response}, now)
+            a.update(judge="answered", answer=answer, auto={"by": "judge", "decision": answer["decision"], "reason": record["reason"],
+                                                             "provider": policy["provider"], "model": policy["model"]})
+            record["decision"] = answer["decision"]
+            self.emit("approval.auto_approved" if answer["decision"] == "allow" else "approval.auto_denied", s["id"], approval=a["id"], rule="judge")
+        self.state["operator_decisions"] = (self.state["operator_decisions"] + [record])[-20:]
+        self.emit("operator.decided", s["id"], **record)
+        return record
+
+    def hook_request(self, s: dict, d: dict, now: float) -> dict:
+        """A prompt in a session the user started themselves, sent by its hook or plugin.
+
+        A hook holds its vendor's prompt while it waits, so an approval is raised only when something
+        can answer: a rule, the judge, or a person the operator has pointed at the board. A plugin whose
+        vendor keeps its own dialog usable meanwhile (`concurrent`) always raises one.
+        """
+        request = d["request"]
+        if not isinstance(request, dict) or not isinstance(request.get("params", {}), dict):
+            raise ValueError("request needs a method and params")
+        draft = {"method": text(request.get("method"), "method", 200), "params": request.get("params", {})}
+        draft["prompt"] = approvals.prompt(draft["method"], draft["params"])
+        verdict = self.policy(s, draft)
+        concurrent, board = request.get("concurrent") is True, self.board_answers(s)
+        if not answers.answerable(draft["prompt"]) or not (verdict.get("response") or verdict.get("judge") or board or concurrent):
+            return {}
+        a = self._a_approval_request(s, draft, now)
+        if request.get("key"):
+            a["key"] = text(request["key"], "request key", 200)
+        out = {"approval": a["id"], "state": a["state"]}
+        if a["state"] == "answered":
+            out["response"] = a["response"]
+            return out
+        settings = self.answer_settings()
+        hold = max(settings["judge_timeout_s"] if a.get("judge") == "pending" else 0, settings["approval_wait_s"] if board else 0)
+        if concurrent:
+            a["concurrent"] = True
+        else:
+            a["hold_until"] = now + hold
+        out["hold_s"] = None if concurrent else hold
+        return out
+
+    def expire_request(self, s: dict, aid, now: float, reason: str) -> None:
+        a = self.state["approvals"].get(aid)
+        if a and a["session"] == s["id"] and a["state"] == "pending":
+            self.close_approvals(s["id"], "expired", reason, now, request=a["id"])
 
     def close_approvals(self, sid: str, state: str, reason: str, now: float, request: str | None = None) -> None:
         """End pending approvals whose answer can no longer reach the provider."""
@@ -1157,9 +1371,14 @@ class Store:
             raise ValueError(f"Approval {a['id']} is {a['state']}: {a.get('reason', 'no answer can be delivered')}")
         if not a or a["session"] != s["id"] or a["state"] != "pending":
             raise ValueError("unknown pending approval")
-        if not isinstance(d.get("response"), dict):
+        response = d.get("response")
+        if isinstance(d.get("answer"), dict):
+            # The board and the CLI answer in the normalized form; the vendor's shape is made here.
+            response = approvals.response(a, d["answer"])
+            a["answer"] = d["answer"]
+        if not isinstance(response, dict):
             raise ValueError("response must be a JSON object matching the provider request")
-        a.update(state="answered", response=d["response"])
+        a.update(state="answered", response=response)
         self.emit("approval.answered", s["id"], approval=a["id"])
         return {"ok": True}
 
@@ -1460,7 +1679,7 @@ class Store:
             # When an owner died but its process group survived, its live conversation
             # can answer on the next hook even though the wrapper cannot.
             parent = self.state["sessions"].get(session.get("parent"))
-            recipient = parent if (session.get("pid") and parent and parent["kind"] in PROVIDERS
+            recipient = parent if (session.get("pid") and parent and parent["kind"] in bindings.vendors()
                                    and parent["state"] not in TERMINAL | {"stale"}) else session
             command = self._a_control(recipient, {
                 "action": "status", "timeout": STALE_CHECK_TIMEOUT_S,
@@ -1557,7 +1776,7 @@ class Store:
                                             "reason": f"{self.who(r['session'])} is waiting for {', '.join(r['exclusive']) or 'the machine'}"}, now)
                 elif not owner.get("yields") and not h.get("handoff_requested") and now - h["granted"] >= self.preferred_phase_minutes() * 60:
                     agent = self.session(self.family(owner))
-                    if (agent["kind"] in PROVIDERS and agent["state"] not in TERMINAL
+                    if (agent["kind"] in bindings.vendors() and agent["state"] not in TERMINAL
                             and self.family(self.session(r["session"])) != agent["id"]):
                         self.post_message(None, {"to": agent["id"], "topic": "reservation",
                             "text": f"{self.who(r['session'])} is waiting on {self.describe(h)}. Finish this phase at the next safe "
@@ -1594,16 +1813,16 @@ class Store:
                 state["reservations"][r["id"]]["queue_position"] = position
             for s in state["sessions"].values():
                 s.pop("token", None)
-                if s["kind"] in PROVIDERS:
+                if s["kind"] in bindings.vendors():
                     caps = s.get("capabilities", [])
-                    if "interactive-terminal" in caps:
+                    if "terminal.interactive" in caps:
                         s["terminal_mode"] = "Interactive terminal"
-                    elif {"stdio-json-rpc", "stream-json", "json-lines"}.intersection(caps):
+                    elif "terminal.headless" in caps:
                         s["terminal_mode"] = "Headless"
                     else:
                         s["terminal_mode"] = "Terminal unknown"
                     s["terminal_action"] = self.terminal_action(s)
-                if s["state"] in TERMINAL and s["kind"] in PROVIDERS | {"job"} and not s.get("successor"):
+                if s["state"] in TERMINAL and s["kind"] in bindings.vendors() | {"job"} and not s.get("successor"):
                     s["recovery_reason"] = recovery.unavailable(self, s, inspect_files=False)
                     s["confirm_unknown"] = s.get("outcome", "unknown") == "unknown"
             state["capacity"] = self.capacity.copy()
@@ -1612,6 +1831,8 @@ class Store:
             state["resources"] = {k: {"capacity": v.get("capacity", 1), "match": v.get("match")} for k, v in self.config["resource"].items()}
             state["config_error"] = self.config.error
             state.pop("operator_presets", None)
+            state.pop("answer_settings", None)
+            state["answers"] = self.answer_summary()
             state.pop("scheduler_settings", None)
             state.pop("operator_settings", None)
             state.pop("operator_events", None)

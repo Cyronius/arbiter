@@ -11,6 +11,7 @@ from collections import deque
 from contextlib import closing
 from pathlib import Path
 
+from .bindings import Runtime
 from .config import phase_guidance
 
 SESSION_ID = re.compile(r"[0-9a-f]{8,64}")
@@ -50,8 +51,8 @@ def agent_binary():
     raise ValueError("Install GAIA's Python flagship agent (gaiapy or gaia-agent) to launch a GAIA session")
 
 
-class Gaia:
-    capabilities = ["json-lines", "queued-input", "resume-session", "cli", "cooperative-pause-at-input-boundary"]
+class Gaia(Runtime):
+    vendor = "gaia"
 
     def __init__(self, args, env, entry, minutes=10):
         from .adapters import Transport
@@ -87,6 +88,13 @@ class Gaia:
     def start(self):
         print(f"GAIA conversation: {self.thread}", file=sys.stderr, flush=True)
         self.message(self.prompt)
+
+    def exit_error(self, code):
+        if self.legacy_log and code == 73:
+            return f"GAIA session {self.thread} is open in another process"
+        if not code and not self.done:
+            return "GAIA closed before completing the turn"
+        return f"gaia exited with code {code}" if code else None
 
     def message(self, text):
         self.t.send({"gaia_query": text})
