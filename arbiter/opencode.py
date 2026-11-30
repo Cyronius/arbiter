@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 from .bindings import Runtime
-from .config import phase_guidance
+from .config import AUDIO_GUIDANCE, phase_guidance
 
 PLUGIN_NAME = "arbiter"
 MARKER = ".arbiter-plugin"          # names the directory as one Arbiter wrote, so uninstall removes only that
@@ -28,7 +28,7 @@ class Acp(Runtime):
         from .adapters import INSTRUCTIONS, Transport
 
         self.args = args
-        self.instructions = INSTRUCTIONS.format(phase=phase_guidance(minutes))
+        self.instructions = INSTRUCTIONS.format(phase=phase_guidance(minutes), audio=AUDIO_GUIDANCE)
         # The scoped token travels in the ACP message on the child's stdin, never in argv.
         self.mcp = {"name": "arbiter", "command": sys.executable, "args": [str(entry), "mcp"],
                     "env": [{"name": key, "value": env[key]} for key in ("ARBITER_SESSION", "ARBITER_URL", "ARBITER_TOKEN")]}

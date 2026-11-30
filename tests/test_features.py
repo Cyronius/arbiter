@@ -359,6 +359,27 @@ class GuardTests(Base):
         self.assertEqual(g["decision"], "allow")
         self.assertIn("arbiter run --exclusive gpu", g["context"])
 
+    def test_audio_is_opt_in_and_a_granted_hold_allows_direct_playback(self):
+        a, b = self.attach(), self.attach("conv-2", pid=300)
+        command = "powershell.exe -NoProfile -Command '[System.Media.SoundPlayer]::new(\"narration.wav\").PlaySync()'"
+        hold = self.register("narration", kind="hold", parent=a)
+        first = self.apply("reserve", hold, exclusive=["audio"], eta=240)
+        self.assertEqual(first["state"], "granted")
+        self.assertEqual(self.guard(b, command)["decision"], "allow")  # No default playback matcher.
+
+        self.store.config = Config(data={**CONFIG, "resource": {"audio": {"match": r"\bSoundPlayer\b"}}})
+        self.assertEqual(self.guard(a, command), {"decision": "allow", "wait_inline_s": 0})
+        blocked = self.guard(b, command)
+        self.assertEqual((blocked["decision"], blocked["resources"]), ("wait", ["audio"]))
+
+        second = self.apply("reserve", b, exclusive=["audio"], eta=240)
+        self.assertEqual(second["state"], "requested")
+        self.apply("finish", hold, safe=True)
+        self.assertEqual(self.reservation(second["id"])["state"], "granted")
+        self.assertEqual(self.guard(b, command), {"decision": "allow", "wait_inline_s": 0})
+        self.apply("release", b, reservation=second["id"])
+        self.assertEqual(self.guard(a, command), {"decision": "allow", "wait_inline_s": 0})
+
     def test_measurement_holds_everyone_else(self):
         a, b = self.attach(), self.attach("conv-2", pid=300)
         m = self.register(kind="job", parent=a)
@@ -413,6 +434,7 @@ class HookProtocolTests(Base):
         out = self.hook("SessionStart")
         ctx = out["hookSpecificOutput"]["additionalContext"]
         self.assertIn("arbiter run gpu", ctx)
+        self.assertIn("Play ordinary audio directly", ctx)
         self.assertIn("proj-conv", ctx)
 
     def test_preferred_phase_reaches_sessions_and_accepts_a_longer_eta(self):

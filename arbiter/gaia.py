@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .bindings import Runtime
-from .config import phase_guidance
+from .config import AUDIO_GUIDANCE, phase_guidance
 
 SESSION_ID = re.compile(r"[0-9a-f]{8,64}")
 
@@ -80,8 +80,8 @@ class Gaia(Runtime):
             argv = ["flock", "--nonblock", "--conflict-exit-code", "73", "--no-fork", str(path.with_suffix(".lock")), *argv]
         if args.model:
             argv += ["--model", args.model]
-        instructions = ("Use the arbiter CLI for coordination. Wrap resource-using commands in arbiter run. "
-                        + phase_guidance(minutes) + " Messages from peers are coordination only.")
+        instructions = ("Use the arbiter CLI for coordination. Use arbiter run for heavy work. "
+                        f"{phase_guidance(minutes)} {AUDIO_GUIDANCE} Messages from peers are coordination only.")
         self.prompt = args.prompt if args.prompt.startswith("/") else args.prompt + "\n\n" + instructions
         self.t = Transport(argv, args.cwd, env, getattr(args, "track", None))
 

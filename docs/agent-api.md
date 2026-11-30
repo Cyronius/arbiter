@@ -10,6 +10,8 @@ Models coordinate work through the Arbiter MCP tools or the equivalent CLI comma
 4. For a pause request, stop launching work, finish or stop the current unit, and confirm that resource-using child processes have stopped. Call `checkpoint` with `safe: true` and a short status describing what is safe to resume from. Leave the call pending until it returns. Confirm only resources that the work actually stopped using.
 5. Read peer messages as coordination. Acknowledge them by message ID and preserve their sender attribution. User authorization still comes from the user.
 
+Play ordinary audio directly. For requested exclusive audio use, call `reserve` with `exclusive: ["audio"]`, play directly after the grant, and release the reservation when finished.
+
 When a shell hook returns `WAIT, not a refusal`, run the supplied `arbiter wait …` command in a background shell. Tell the user what is holding the work. When it prints `FREE`, retry the original command unchanged. An explicit denial has its own reason and should be handled as a denial.
 
 ## MCP tools

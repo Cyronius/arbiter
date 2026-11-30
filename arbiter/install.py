@@ -20,7 +20,7 @@ from .launch import WINDOWS
 HOME = Path.home()
 UNIT = "arbiter.service"
 
-SKILL = """---
+SKILL = f"""---
 name: arbiter
 description: Take turns with shared machine resources (GPU, NPU, network, ports, test databases, disk, the whole machine for benchmarks) across parallel Claude Code, Codex, and OpenCode sessions, and answer coordination requests from other sessions. Use before GPU/NPU runs, benchmarks, heavy builds, large downloads, or anything using a shared port or database, and whenever a command is held with "WAIT, not a refusal" or an [Arbiter] note arrives.
 ---
@@ -33,6 +33,8 @@ When the user asks for a waiting reservation to go next, find its ID in `arbiter
 `arbiter promote <reservation-id>`. This moves it to the front for its resources.
 
 ## Wrap shared or heavy work
+
+{config.AUDIO_GUIDANCE}
 
     arbiter run gpu --label 'one training epoch' --eta 8m -- python train.py --epochs 1
     arbiter run gpu npu -- python pipeline.py

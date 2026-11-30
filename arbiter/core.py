@@ -534,11 +534,13 @@ class Store:
         if blocked:
             return {"decision": "wait", "resources": uses, "wait_inline_s": g["wait_inline_s"], "reason": "; ".join(blocked) + "."}
         if uses:
-            mine = any(set(uses) & set(r["exclusive"]) for r in held if r not in others)
-            if not mine:
+            # Audio can participate in an explicit match without suggesting a playback wrapper.
+            wrap = [v for v in uses if v != "audio"]
+            mine = {v for r in held if r not in others for v in r["exclusive"]}
+            if wrap and not mine.intersection(wrap):
                 allow = dict(allow, context=(
-                    f"Arbiter: this command uses {', '.join(uses)}. Next time wrap it so other sessions wait for you: "
-                    f"`arbiter run --exclusive {' --exclusive '.join(uses)} --label '<what>' --eta <minutes>m -- <command>`."))
+                    f"Arbiter: this command uses {', '.join(wrap)}. Next time wrap it so other sessions wait for you: "
+                    f"`arbiter run --exclusive {' --exclusive '.join(wrap)} --label '<what>' --eta <minutes>m -- <command>`."))
             return allow
         if not light and g["pressure"] and not any(r not in others for r in held):
             p = self.pressure()

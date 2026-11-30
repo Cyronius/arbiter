@@ -53,6 +53,25 @@ class WindowsIntegrationTests(unittest.TestCase):
         self.log.seek(0)
         self.fail(f"Timed out waiting for {check.__name__}\n{self.log.read()}")
 
+    def test_audio_hold_and_release_need_no_job_object(self):
+        self.start("serve", "--port", "0")
+
+        def check_connection():
+            client = Client(**read_connection(self.state), timeout=2)
+            client.snapshot()
+            return client
+
+        client = self.until(check_connection)
+        self.assertEqual(self.start("hold", "audio", "--eta", "4m").wait(timeout=5), 0)
+        state = client.snapshot()
+        reservation, = state["reservations"].values()
+        session = state["sessions"][reservation["session"]]
+        self.assertEqual((reservation["state"], reservation["exclusive"]), ("granted", ["audio"]))
+        self.assertEqual(session["kind"], "hold")
+        self.assertFalse(session.get("groups"))
+        self.assertEqual(self.start("release", "audio").wait(timeout=5), 0)
+        self.assertEqual(client.snapshot()["reservations"][reservation["id"]]["state"], "released")
+
     def test_board_and_orphaned_work_survive_daemon_restart(self):
         daemon = self.start("serve", "--port", "0")
 

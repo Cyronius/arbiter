@@ -16,11 +16,12 @@ import time
 
 from . import system
 from .client import Client
-from .config import phase_guidance
+from .config import AUDIO_GUIDANCE, phase_guidance
 
 INSTRUCTIONS = """Arbiter coordinates shared machine resources between the agent sessions on this machine. This session is {name} ({sid}).
 - {phase}
-- Before heavy or shared work (GPU/NPU runs, benchmarks, large builds, big downloads, servers on shared ports), wrap the command so it waits its turn and frees the resource when it exits: `arbiter run gpu --label 'what it is' --eta 5m -- <command>`. Name any resource: gpu, npu, network, testdb, port-3000.
+- Before heavy work or work on a coordinated resource (GPU/NPU runs, benchmarks, large builds, big downloads, servers on shared ports), use `arbiter run gpu --label 'what it is' --eta 5m -- <command>` so the work waits its turn and releases the resource on exit.
+- {audio}
 - Keep resources across several commands: `arbiter hold gpu --eta 10m --label 'what'`, then `arbiter release gpu` when done (`arbiter extend gpu --eta 20m` to push the ETA out).
 - Trustworthy benchmark numbers: `arbiter run --measure -- <command>` takes the whole machine, waits for it to be quiet, and prints CLEAN or NOISY.
 - Large download: `arbiter disk claim 60 --eta 2h --path <dir>` first; `arbiter disk release` after.
@@ -121,7 +122,8 @@ class Hook:
             return None
         if e == "SessionStart":
             out = self.ask(collect=True)
-            text = INSTRUCTIONS.format(name=out["name"], sid=out["session"], phase=phase_guidance(out.get("preferred_phase_minutes", 10)))
+            text = INSTRUCTIONS.format(name=out["name"], sid=out["session"],
+                                       phase=phase_guidance(out.get("preferred_phase_minutes", 10)), audio=AUDIO_GUIDANCE)
             return respond(self.provider, e, context="\n\n".join(filter(None, [text, inbox_text(out.get("inbox"))])))
         if e == "PreToolUse" and self.data.get("tool_name") in QUESTION_TOOLS:
             if self.managed:

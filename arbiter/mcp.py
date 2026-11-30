@@ -139,7 +139,7 @@ def run(name="external-session"):
                     who = f"Your Arbiter session ID is {sid}. " if sid else ""
                     result = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
                               "serverInfo": {"name": "arbiter", "version": "0.1.0"},
-                              "instructions": f"{who}{phase_guidance(minutes)} Check the inbox tool between work units. Report starts, meaningful progress and finishes. Honor cooperative pauses at safe boundaries; never claim a pause while child work is running."}
+                              "instructions": f"{who}{phase_guidance(minutes)} Play ordinary audio directly. For requested exclusive audio use, call reserve with exclusive=['audio'], play directly after the grant, then release. Check the inbox tool between work units. Report starts, meaningful progress and finishes. Honor cooperative pauses at safe boundaries; never claim a pause while child work is running."}
                 elif method == "ping":
                     result = {}
                 elif method == "tools/list":

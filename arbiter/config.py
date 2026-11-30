@@ -8,6 +8,10 @@ from pathlib import Path
 
 from . import answers
 
+AUDIO_GUIDANCE = ("Play ordinary audio directly. If exclusive use of an audio device is requested, "
+                  "use `arbiter hold audio --eta 5m` to reserve it separately. After the grant, play it "
+                  "directly and use `arbiter release audio` when playback ends.")
+
 DEFAULTS = {
     "scheduler": {"preferred_phase_minutes": 10, "auto_approve_inbox": False, "preserve_interactivity": False},
     "guard": {"enabled": True, "wait_inline_s": 240, "pressure": True, "cpu_busy_pct": 95, "read_only": []},

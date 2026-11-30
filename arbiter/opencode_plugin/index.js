@@ -117,7 +117,8 @@ function instructions(name, session, minutes) {
   return [
     `Arbiter coordinates shared machine resources between the agent sessions on this machine. This session is ${name} (${session}).`,
     `- ${phases}`,
-    "- Before heavy or shared work (GPU/NPU runs, benchmarks, large builds, big downloads, servers on shared ports), wrap the command so it waits its turn and frees the resource when it exits: `arbiter run gpu --label 'what it is' --eta 5m -- <command>`. Name any resource: gpu, npu, network, testdb, port-3000.",
+    "- Before heavy work or work on a coordinated resource (GPU/NPU runs, benchmarks, large builds, big downloads, servers on shared ports), use `arbiter run gpu --label 'what it is' --eta 5m -- <command>` so the work waits its turn and releases the resource on exit.",
+    "- Play ordinary audio directly. If exclusive use of an audio device is requested, use the Arbiter reserve tool with `exclusive: [\"audio\"]`. After the grant, play it directly and release the reservation when playback ends.",
     "- To keep resources across several commands, use the arbiter reserve tool and the arbiter release tool when done, and run those commands plainly, not through `arbiter run`.",
     "- `arbiter status` shows who holds what and until when.",
     '- If a command is refused with "WAIT, not a refusal", run the `arbiter wait ...` command it names in a background shell; when it prints FREE, rerun your command unchanged. Tell the user what you are waiting on.',
