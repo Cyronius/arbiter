@@ -394,9 +394,9 @@ Everything a session would otherwise stop and ask its user becomes an approval: 
 
 | Vendor, session | Permission prompts | Questions from the agent | MCP elicitations | Checked |
 |---|---|---|---|---|
-| Claude Code, attached | `PermissionRequest` hook returns allow or deny | `AskUserQuestion` and `ExitPlanMode`: a hook returns allow with `updatedInput` holding the answer | `Elicitation` hook accepts with content, declines or cancels | Documented for 2.1.332; not run |
+| Claude Code, attached | `PermissionRequest` hook returns allow or deny | `AskUserQuestion` and `ExitPlanMode`: a hook returns allow with `updatedInput` holding the answer | `Elicitation` hook accepts with content, declines or cancels | All four hook answers checked live on 2.1.332 |
 | Claude Code, managed | `control_request` | `control_request` | as attached | Existing supervisor path |
-| Codex, attached | `PermissionRequest` hook returns allow or deny | No hook event | No hook event | Documented for 0.172; not run |
+| Codex, attached | `PermissionRequest` hook returns allow or deny | No hook event | No hook event | PermissionRequest checked live on 0.172 |
 | Codex, managed | `item/*/requestApproval` | `item/tool/requestUserInput` | `mcpServer/elicitation/request` | Existing supervisor path |
 | OpenCode, attached | `permission.asked`, answered with `ctx.permission.reply` | `form.created` raises supported forms when the local reply endpoint is configured. Other forms mark the session as waiting | as questions | Permission loop run on 2.4.2 without a model |
 | OpenCode, managed | ACP permission request | ACP `elicitation/create` in form mode | as questions | Documented; not run |
@@ -655,15 +655,12 @@ Checked against an isolated `opencode 2.4.2` server, with scratch config, data a
 
 Still to check with a real model turn, before a binding declares the capability:
 
-- `_meta["ai.opencode/sessionID"]` reaches a `legacy` stdio server, and what a subagent's call carries.
-- A 240 s inline wait inside `permission.evaluate` leaves the turn intact, and what `event.resources` holds for a compound shell command.
-- `delivery: "steer"` on `ctx.session.prompt` reaches an active turn at the next step boundary. If it does, the native binding gains `input.steer` and can deliver a pause mid-turn.
+- Which session ID a subagent sends in `_meta["ai.opencode/sessionID"]`. A real root conversation sent its ID to the `legacy` MCP server.
 - How an ACP permission request names an MCP tool, so the supervisor can recognize the routine set.
-- The plugin's cleanup function runs on location unload and on config reload.
-- A `PermissionRequest` hook decision in a live Claude Code session and a live Codex session, and whether Claude's terminal dialog stays usable while the hook is still running.
-- Claude Code's `AskUserQuestion`, `ExitPlanMode` and `Elicitation` hook answers in a live session.
-- OpenCode's `question` tool and MCP elicitations raise `form.created` in a live turn, and how Arbiter reaches the form reply route of the user's shared service.
-- How a shell command learns its OpenCode session. Until it can, `arbiter hold` and `arbiter run` from an attached OpenCode session register outside that session's family, so a hold would not cover the session's own runs. Two candidates: the plugin pairs `permission.evaluate`, which has the session and the command, with the `create.before` call that follows it and sets a variable; or the tool hook carries a session ID that can be passed along.
+- Whether configuration reload stops the previous plugin instance. Location unload stopped the plugin heartbeats.
+- Whether Claude Code's terminal dialog stays usable while a `PermissionRequest` hook is still running.
+- Whether OpenCode MCP elicitations raise `form.created` in a live turn. A real `question` tool call created a form and received Arbiter's answer.
+- Shell attribution with concurrent conversations. The plugin pairs the command segments from `permission.evaluate` with the later `create.before` call and sets `ARBITER_CONVERSATION` when exactly one conversation matches.
 
 Open decisions:
 
@@ -687,11 +684,9 @@ Built and covered by the unit suite (`python -m unittest discover -s . -p 'test_
 - The board: prompts and forms rendered from the normalized prompt with no vendor shapes, the answer settings, and the per-session board switch.
 - Binding-selected shared-host liveness, immediate message delivery and local transcript readers.
 - Attached OpenCode form replies through an explicitly configured loopback server. Unsupported and unconfigured forms continue in OpenCode.
+- Live `PermissionRequest` answers in Claude Code and Codex, plus `AskUserQuestion`, `ExitPlanMode`, and `Elicitation` in Claude Code. Real attached OpenCode turns verified MCP session identity, inbox steering after a tool call, queueing at the end of a turn, an answered question, and a 225-second inline shell wait with a 240-second budget. A managed ACP turn also completed with a real model.
 
 Not done, or done differently from the sections above:
 
 - **The supervisor does not preapprove the routine tools over ACP.** OpenCode's base policy allows MCP tools; where a user's policy asks, the request goes to the answer policy like any other.
 - **A manifest has `mode` and `binding`** instead of a set of bindings (§3).
-- **The plugin delivers the inbox** with the user's next prompt, after a tool call and at the end of a turn. The last two rely on steering and queueing a prompt, which are among the items in §12 still to check with a model turn.
-- **Hook decisions for Claude Code and Codex** follow the vendors' documentation and are tested against those shapes, but have not run in a live session.
-

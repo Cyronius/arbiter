@@ -228,7 +228,7 @@ register(Manifest(
 register(Manifest(
     id="opencode", title="OpenCode", mode="attached", binding="plugin", id_pattern=OPENCODE_ID, version_range="opencode >=2.4,<3",
     resume=("opencode", "--session", "{id}"), transcript="arbiter.transcripts:OPENCODE", session_meta="ai.opencode/sessionID",
-    capabilities=frozenset({"transport.plugin-rpc", "input.queue", "pause.checkpoint", "session.attach",
+    capabilities=frozenset({"transport.plugin-rpc", "input.steer", "input.queue", "pause.checkpoint", "session.attach",
                             "session.multi-conversation", "request.permission", "request.attention", "delivery.mcp",
                             "delivery.plugin-event", "transcript.sqlite"})))
 
