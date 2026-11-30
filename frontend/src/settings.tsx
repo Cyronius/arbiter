@@ -196,9 +196,8 @@ export function AnswerSettings({current, onSaved}: {current: AnswerSummary; onSa
   return <form className="answer-settings" onSubmit={(event: FormEvent) => {event.preventDefault(); if (!busy && dirty) void save(fields);}}>
       <fieldset className="settings-group" disabled={busy}>
         <legend>Prompts and questions</legend>
-        <p className="settings-help">What Arbiter does when a session stops to ask its user something. Manual leaves it to a person.
-          Rules answers what a rule in the configuration file matches; {current.rules === 1 ? '1 rule is' : `${current.rules} rules are`} loaded.
-          Judge asks a model about what no rule decides.</p>
+        <p className="settings-help">Manual sends prompts to a person. Rules uses your configuration.
+          Judge asks the operator model when no rule decides.</p>
         <div className="model-fields answer-fields">
           <label>Default
             <select value={fields.mode} onChange={e => setDraft({...fields, mode: e.target.value as AnswerMode})}>
@@ -207,10 +206,11 @@ export function AnswerSettings({current, onSaved}: {current: AnswerSummary; onSa
           {choice('permission', 'Permission prompts')}
           {choice('question', 'Questions')}
         </div>
+        <p className="settings-help answer-rule-count">{current.rules} {current.rules === 1 ? 'rule' : 'rules'} loaded</p>
         {usesJudge && !current.judge_available && <p className="notice">The judge needs an operator provider. Until one is chosen, these requests go to a person.</p>}
-        <label className="event-option"><input type="checkbox" checked={fields.board} onChange={e => setDraft({...fields, board: e.target.checked})}/>
-          <span><strong>Answer held prompts on this board</strong><small>Claude Code and Codex hold a prompt for up to {current.approval_wait_s} seconds
-            while it waits here, and show it in the terminal afterwards. OpenCode prompts always appear here and in the session.</small></span></label>
+        <label className="event-option answer-board-option"><input type="checkbox" checked={fields.board} onChange={e => setDraft({...fields, board: e.target.checked})}/>
+          <span><strong>Hold terminal prompts for the board</strong><small>Claude Code and Codex can wait up to {current.approval_wait_s} seconds
+            for a board answer. Supported OpenCode prompts are available in both places.</small></span></label>
       </fieldset>
       {feedback && <p className={feedback.error ? 'notice' : 'settings-result'} role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
       <div className="settings-actions">

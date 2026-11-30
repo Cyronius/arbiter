@@ -281,64 +281,82 @@ export function Reservations({reservations, name, run, pending}: {
 
 function Field({field, value, onChange}: {field: PromptField; value: FormValue | undefined; onChange: (value: FormValue) => void}) {
   const options = field.options ?? [];
-  const label = <span>{field.title}{field.required && <span aria-hidden="true"> *</span>}</span>;
+  const label = <>{field.title}{field.required && <span aria-hidden="true"> *</span>}</>;
   const help = field.description && <small>{field.description}</small>;
   if (field.type === 'boolean') {
-    return <label className="event-option"><input type="checkbox" checked={value === true} onChange={e => onChange(e.target.checked)}/>
-      <span><strong>{label}</strong>{help}</span></label>;
+    return <label className="approval-field">{label}{help}
+      <select required={field.required} value={typeof value === 'boolean' ? String(value) : ''}
+        onChange={e => onChange(e.target.value === '' ? '' : e.target.value === 'true')}>
+        <option value="">Choose</option><option value="true">Yes</option><option value="false">No</option>
+      </select>
+    </label>;
   }
   if (field.type === 'multiselect') {
     const chosen = Array.isArray(value) ? value : [];
+    const custom = chosen.filter(item => !options.some(option => option.value === item));
     return <fieldset className="approval-field"><legend>{label}</legend>{help}
       {options.map(option => <label className="event-option" key={String(option.value)}>
         <input type="checkbox" checked={chosen.includes(option.value)}
           onChange={e => onChange(e.target.checked ? [...chosen, option.value] : chosen.filter(v => v !== option.value))}/>
         <span>{option.label}</span></label>)}
+      {field.custom && <label className="approval-custom">Other choices, one per line
+        <textarea rows={2} defaultValue={custom.join('\n')} onChange={e => onChange([
+          ...chosen.filter(item => !custom.includes(item)), ...e.target.value.split('\n').map(item => item.trim()).filter(Boolean),
+        ])}/>
+      </label>}
     </fieldset>;
   }
   if (field.type === 'select') {
-    const listed = options.some(option => option.value === value);
-    return <label className="approval-field">{label}{help}
-      <select value={listed ? String(value) : ''} required={field.required && !field.custom}
-        onChange={e => onChange(options.find(option => String(option.value) === e.target.value)?.value ?? '')}>
+    const index = options.findIndex(option => option.value === value);
+    return <fieldset className="approval-field"><legend>{label}</legend>{help}
+      <select aria-label={field.title} value={index === -1 ? '' : String(index)} required={field.required && !field.custom}
+        onChange={e => onChange(e.target.value === '' ? '' : options[Number(e.target.value)].value)}>
         <option value="">{field.custom ? 'Choose, or type below' : 'Choose'}</option>
-        {options.map(option => <option key={String(option.value)} value={String(option.value)}>{option.label}</option>)}
+        {options.map((option, index) => <option key={index} value={index}>{option.label}</option>)}
       </select>
       {field.custom && <input aria-label={`${field.title}, another answer`} placeholder="Another answer"
-        value={!listed && typeof value === 'string' ? value : ''} onChange={e => onChange(e.target.value)}/>}
-    </label>;
+        value={index === -1 && typeof value === 'string' ? value : ''} onChange={e => onChange(e.target.value)}/>}
+    </fieldset>;
   }
   const numeric = field.type !== 'string';
   return <label className="approval-field">{label}{help}
-    <input type={numeric ? 'number' : 'text'} step={field.type === 'integer' ? 1 : undefined} required={field.required}
+    <input type={numeric ? 'number' : 'text'} step={field.type === 'integer' ? 1 : numeric ? 'any' : undefined} required={field.required}
       value={value === undefined || typeof value === 'boolean' || Array.isArray(value) ? '' : value}
       onChange={e => onChange(numeric && e.target.value !== '' ? Number(e.target.value) : e.target.value)}/>
   </label>;
 }
 
-/** One request a session put to its user. The daemon turns the answer into the vendor's own response. */
 function ApprovalCard({approval, name, run, busy}: {approval: Approval; name: Name; run: Run; busy: boolean}) {
-  const [values, setValues] = useState<Record<string, FormValue>>({});
   const prompt = approval.prompt ?? {kind: 'external' as const, title: 'Input needed', detail: ''};
+  const [values, setValues] = useState<Record<string, FormValue>>(() => Object.fromEntries(
+    (prompt.fields ?? []).flatMap(field => field.default === undefined ? [] : [[field.key, field.default]]),
+  ));
+  const missing = prompt.fields?.some(field => {
+    const value = values[field.key];
+    return field.required && (value === undefined || value === '' || (Array.isArray(value) && value.length === 0));
+  });
   const answer = (decision: 'allow' | 'deny') => run('approval_answer', {
     session: approval.session, approval: approval.id,
     answer: decision === 'allow' && prompt.kind === 'form' ? {decision, values} : {decision},
   }, approval.id);
   return <article className="approval">
-    <h3>{prompt.title}</h3><p className="muted">{name(approval.session)}</p>
-    {prompt.detail && <pre><code>{prompt.detail}</code></pre>}
-    {approval.judge === 'pending' && <p className="muted" role="status">The judge is deciding. You can answer first.</p>}
+    <header className="approval-heading">
+      <div><h3>{prompt.title}</h3><p className="muted">{name(approval.session)}</p></div>
+      {approval.judge === 'pending' && <small className="attention-note" role="status">Judge reviewing</small>}
+    </header>
+    {prompt.detail && (prompt.kind === 'confirm' ? <pre className="approval-command"><code>{prompt.detail}</code></pre> : <p>{prompt.detail}</p>)}
     {approval.judge === 'deferred' && <p className="attention-note">The judge left this to you{approval.judge_reason && <> · {approval.judge_reason}</>}</p>}
     {approval.manual && <p className="muted">The rule “{approval.manual}” sends this to a person.</p>}
-    <form onSubmit={event => {event.preventDefault(); answer('allow');}}>
-      {prompt.kind === 'form' && prompt.fields?.map(field => <Field key={field.key} field={field} value={values[field.key]}
-        onChange={value => setValues({...values, [field.key]: value})}/>)}
-      {prompt.kind !== 'external' && <div className="button-row">
-        <button type="submit" className="primary" disabled={busy}>{prompt.kind === 'form' ? 'Send answer' : 'Allow this call'}</button>
-        <button type="button" disabled={busy} onClick={() => answer('deny')}>Decline</button>
-      </div>}
-    </form>
-    {prompt.kind === 'external' && <p>{prompt.url ? <>Open <code>{prompt.url}</code> in the session, or respond</> : 'Respond'} in the CLI with <code>arbiter answer {approval.id} '&lt;provider response JSON&gt;'</code>.</p>}
+    {prompt.kind === 'external' ? <p>{prompt.url && <>Open <code>{prompt.url}</code> in the session. </>}
+      Use <code>arbiter answer {approval.id} '&lt;provider response JSON&gt;'</code> to respond from the CLI.</p> :
+      <form className="approval-response" onSubmit={event => {event.preventDefault(); if (!busy && !missing) answer('allow');}}>
+        {prompt.fields?.map(field => <Field key={field.key} field={field} value={values[field.key]}
+          onChange={value => setValues(previous => ({...previous, [field.key]: value}))}/>)}
+        <div className="button-row">
+          <button type="submit" className="primary" disabled={busy || missing}>{prompt.kind === 'form' ? 'Send answer' : 'Allow this call'}</button>
+          <button type="button" disabled={busy} onClick={() => answer('deny')}>Decline</button>
+        </div>
+      </form>}
     <details><summary>Request details</summary><pre>{approval.method}{'\n'}{JSON.stringify(approval.params ?? {}, null, 2)}</pre></details>
   </article>;
 }

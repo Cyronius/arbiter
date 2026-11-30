@@ -25,6 +25,8 @@ import stat
 import uuid
 from pathlib import Path
 
+from .bindings import DeliveryUnavailable
+
 PROTOCOL = 1
 TAG = "cross-session-message"
 SENDER_NAME = "Arbiter board (operator)"
@@ -32,7 +34,7 @@ MAX_CHARS = 60000
 TOKEN = re.compile(r"[0-9a-f]{32}")
 
 
-class PeerUnavailable(Exception):
+class PeerUnavailable(DeliveryUnavailable):
     pass
 
 
@@ -110,3 +112,11 @@ def send(pid: int, conversation_id: str, text: str, sender: str = SENDER_NAME, t
     except OSError as exc:
         raise PeerUnavailable(f"socket delivery failed: {exc}") from exc
     return msg_id
+
+
+
+def deliver_message(session, text):
+    if not session.get("pid"):
+        return None
+    send(session["pid"], session["external_id"], text)
+    return "peer"

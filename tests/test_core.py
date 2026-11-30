@@ -25,6 +25,19 @@ class CoreTests(unittest.TestCase):
     def apply(self, operation, sid, **extra):
         return self.store.apply(operation, {"session": sid, **extra})
 
+    def test_shared_host_keeps_a_loaded_conversation_alive_then_closes_it(self):
+        external_id = "12345678-1234-1234-1234-123456789abc"
+        self.store.apply("tick", {"host_loaded": {"codex": [external_id]}})
+        session = self.store.apply("attach", {"provider": "codex", "external_id": external_id})
+        self.assertEqual(session["hosted"], "codex")
+        reservation = self.apply("reserve", session["id"], exclusive=["fixture"])
+        self.store.apply("tick", {"host_loaded": {"codex": None}})
+        self.assertEqual(self.store.snapshot()["sessions"][session["id"]]["state"], "running")
+        self.store.apply("tick", {"host_loaded": {"codex": []}})
+        snapshot = self.store.snapshot()
+        self.assertEqual(snapshot["sessions"][session["id"]]["status"], "Codex closed the conversation")
+        self.assertEqual(snapshot["reservations"][reservation["id"]]["state"], "released")
+
     def test_complete_coordination_loop(self):
         a, b = self.session("codex", kind="codex"), self.session("claude", kind="claude")
         ra = self.apply("reserve", a, cpu=1, exclusive=["repo"])

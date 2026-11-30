@@ -264,6 +264,8 @@ def opencode_form(params):
             field["custom"] = bool(item.get("custom"))
             if kind == "string":
                 field["type"] = "select"
+        if "default" in item:
+            field["default"] = item["default"]
         fields.append(field)
     return form(data.get("title") or "The agent has a question", fields)
 

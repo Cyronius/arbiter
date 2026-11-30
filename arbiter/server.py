@@ -16,7 +16,7 @@ from pathlib import Path
 from tempfile import mkstemp
 from urllib.parse import parse_qs, urlsplit
 
-from . import bindings, codex_app, operator, peer, recovery, system, terminal, transcripts
+from . import bindings, operator, recovery, system, terminal, transcripts
 from .client import Client, board_location, read_connection, state_dir
 from .config import Config
 from .core import TERMINAL, Store
@@ -256,7 +256,7 @@ class Handler(BaseHTTPRequestHandler):
                 sample = samples.get((session.get("provider"), session.get("external_id")))
                 if sample and sample.usage is not None and session["state"] not in TERMINAL:
                     session["context_usage"] = sample.usage
-                title = sample and sample.title or session.get("provider") == "codex" and transcripts.codex_title(session.get("external_id"))
+                title = sample and sample.title or transcripts.lookup_title(session.get("provider"), session.get("external_id"))
                 if title and title != session["name"]:
                     session["title"] = title
             state["telemetry"] = self.server.telemetry
@@ -438,25 +438,21 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def deliver_to_peer(store, message):
-    """Hand an operator message to a live Claude session through its own inbox socket, when it has one.
-
-    The hook inbox stays the fallback: a session that cannot be reached here still gets
-    the message at its next tool call or turn."""
+    """Use the binding's direct delivery when available, with the hook inbox as fallback."""
     with store.lock:
         s = store.state["sessions"].get(message.get("to") or "")
-        live = s and s["state"] not in TERMINAL and s.get("external_id")
-        provider = s.get("provider") if live else None
-        pid, conversation = (s.get("pid"), s["external_id"]) if live else (None, None)
-    try:
-        if provider == "claude" and pid:
-            peer.send(pid, conversation, message["text"])
-            via = "peer"
-        elif provider == "codex":
-            via = "codex-" + codex_app.deliver(conversation, message["text"])
-        else:
+        if not s or s["state"] in TERMINAL or not s.get("external_id"):
             return message
-    except (peer.PeerUnavailable, codex_app.CodexUnavailable) as exc:
+        session = dict(s)
+    deliver = bindings.peer_delivery(session.get("provider"))
+    if not deliver:
+        return message
+    try:
+        via = deliver(session, message["text"])
+    except bindings.DeliveryUnavailable as exc:
         return dict(message, delivery={"via": "inbox", "reason": str(exc)})
+    if not via:
+        return message
     delivered = store.apply("peer_delivered", {"message": message["id"], "session": message["to"], "via": via})
     return dict(delivered, delivery={"via": via})
 
@@ -615,13 +611,9 @@ def serve_locked(args, directory):
         children = []
         ticks = 0
         while not server.stopping.wait(3):
-            codex_loaded = None
+            host_loaded = {}
             if ticks % 20 == 0:  # every 60 s: enough to notice a restart or a closed conversation
-                try:
-                    with codex_app.Connection(timeout=3) as conn:
-                        codex_loaded = sorted(codex_app.loaded_threads(conn))
-                except codex_app.CodexUnavailable:
-                    pass
+                host_loaded = {vendor: host.loaded() for vendor, host in store.shared_hosts.items()}
             ticks += 1
             server.telemetry = system_memory()
             busy = meter.sample()
@@ -629,7 +621,7 @@ def serve_locked(args, directory):
             gpu_pressure = system.gpu_pressure()
             try:
                 store.apply("tick", {"available_mb": server.telemetry.get("available_mb"), "cpu_busy": busy,
-                                     "gpu_pressure": gpu_pressure, "codex_loaded": codex_loaded})
+                                     "gpu_pressure": gpu_pressure, "host_loaded": host_loaded})
                 recovery.dispatch(store, url, children)
             except Exception as e:  # never let one bad tick stop liveness checks
                 traceback.print_exception(e, file=sys.stderr)

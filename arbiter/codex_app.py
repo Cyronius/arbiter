@@ -20,10 +20,12 @@ import struct
 import time
 from pathlib import Path
 
+from .bindings import DeliveryUnavailable
+
 CLIENT = {"name": "arbiter", "title": "Arbiter board", "version": "1"}
 
 
-class CodexUnavailable(Exception):
+class CodexUnavailable(DeliveryUnavailable):
     pass
 
 
@@ -213,3 +215,22 @@ def deliver(thread_id: str, text: str) -> str:
                 return "steer"
         conn.request("turn/start", {"threadId": thread_id, "input": text_input(text)})
         return "turn"
+
+
+
+def deliver_message(session, text):
+    return "codex-" + deliver(session["external_id"], text)
+
+
+class SharedHost:
+    active = "conversation is open in the Codex app server"
+    closed = "Codex closed the conversation"
+    unreachable = "the Codex app server cannot be reached; reservations retained"
+
+    @staticmethod
+    def loaded():
+        try:
+            with Connection(timeout=3) as conn:
+                return loaded_threads(conn)
+        except CodexUnavailable:
+            return None

@@ -60,6 +60,9 @@ class Manifest:
     runtime: str = ""                # "module:Class" of the managed runtime
     resume: tuple = ()               # argv that reopens a conversation in the vendor's own UI
     session_meta: str = ""           # MCP request metadata key that names the calling conversation
+    transcript: str = ""             # "module:object" for the local transcript reader
+    peer_delivery: str = ""          # "module:callable" for immediate message delivery
+    shared_host: str = ""             # "module:object" for shared process liveness polling
 
     def __post_init__(self):
         if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", self.id) or self.id in RESERVED:
@@ -126,13 +129,33 @@ def valid_id(value, vendor) -> bool:
     return bool(found) and found.valid_id(value)
 
 
+def component(reference):
+    if not reference:
+        return None
+    module, _, name = reference.partition(":")
+    return getattr(import_module(module), name)
+
+
+def peer_delivery(vendor):
+    found = manifest(vendor, "attached")
+    return component(found.peer_delivery) if found else None
+
+
+def shared_hosts():
+    return {vendor: component(found.shared_host) for vendor in attachable()
+            if (found := manifest(vendor, "attached")).shared_host}
+
+
+class DeliveryUnavailable(Exception):
+    """Direct delivery failed; use the session's regular inbox."""
+
+
 def runtime(vendor):
     """The class that runs a managed child of this vendor."""
     found = manifest(vendor)
     if not found or not found.runtime:
         raise ValueError(f"{vendor} has no managed binding")
-    module, _, name = found.runtime.partition(":")
-    return getattr(import_module(module), name)
+    return component(found.runtime)
 
 
 def upgrade(tokens) -> list[str]:
@@ -168,41 +191,43 @@ def discover(allow=()) -> list[str]:
 
 register(Manifest(
     id="codex", title="Codex", mode="managed", binding="app-server", id_pattern=UUID, version_range="codex >=0.167",
-    runtime="arbiter.adapters:Codex",
+    runtime="arbiter.adapters:Codex", transcript="arbiter.transcripts:CODEX",
     capabilities=frozenset({"transport.app-server", "input.steer", "pause.checkpoint", "session.resume", "delivery.mcp",
                             "request.permission", "request.elicitation", "transcript.log", "terminal.headless"})))
 register(Manifest(
     id="codex", title="Codex", mode="attached", binding="hooks", id_pattern=UUID, version_range="codex >=0.167",
-    resume=("codex", "resume", "{id}"),
+    resume=("codex", "resume", "{id}"), transcript="arbiter.transcripts:CODEX",
+    peer_delivery="arbiter.codex_app:deliver_message", shared_host="arbiter.codex_app:SharedHost",
     capabilities=frozenset({"session.attach", "session.multi-conversation", "delivery.plugin-event", "delivery.cli",
                             "request.permission", "request.attention", "transcript.log"})))
 register(Manifest(
     id="claude", title="Claude Code", mode="managed", binding="stream-json", id_pattern=UUID, version_range="claude >=2.1.319",
-    runtime="arbiter.adapters:Claude",
+    runtime="arbiter.adapters:Claude", transcript="arbiter.transcripts:CLAUDE",
     capabilities=frozenset({"transport.stream-json", "input.queue", "pause.input-boundary", "session.resume", "delivery.mcp",
                             "request.permission", "request.elicitation", "transcript.log", "terminal.headless"})))
 register(Manifest(
     id="claude", title="Claude Code", mode="attached", binding="hooks", id_pattern=UUID, version_range="claude >=2.1.319",
-    resume=("claude", "--resume", "{id}"),
+    resume=("claude", "--resume", "{id}"), transcript="arbiter.transcripts:CLAUDE",
+    peer_delivery="arbiter.peer:deliver_message",
     capabilities=frozenset({"session.attach", "session.multi-conversation", "delivery.plugin-event", "delivery.cli",
                             "delivery.peer-socket", "request.permission", "request.elicitation", "request.attention",
                             "transcript.log"})))
 register(Manifest(
     id="gaia", title="GAIA", mode="managed", binding="json-lines", id_pattern=r"[0-9a-f]{8,64}",
-    runtime="arbiter.gaia:Gaia",
+    runtime="arbiter.gaia:Gaia", transcript="arbiter.transcripts:GAIA",
     capabilities=frozenset({"transport.json-lines", "input.queue", "pause.input-boundary", "session.resume", "delivery.cli",
                             "request.permission", "transcript.sqlite", "terminal.headless"})))
 # OpenCode's schema promises only the "ses" prefix; 2.4.2 issues "ses_" plus 26 alphanumerics.
 OPENCODE_ID = r"ses_[0-9A-Za-z]{8,128}"
 register(Manifest(
     id="opencode", title="OpenCode", mode="managed", binding="acp", id_pattern=OPENCODE_ID, version_range="opencode >=2.4,<3",
-    runtime="arbiter.opencode:Acp",
+    runtime="arbiter.opencode:Acp", transcript="arbiter.transcripts:OPENCODE",
     capabilities=frozenset({"transport.acp", "input.queue", "input.one-at-a-time", "pause.input-boundary", "session.load",
                             "session.resume", "request.permission", "request.elicitation", "delivery.mcp",
                             "transcript.sqlite", "terminal.headless"})))
 register(Manifest(
     id="opencode", title="OpenCode", mode="attached", binding="plugin", id_pattern=OPENCODE_ID, version_range="opencode >=2.4,<3",
-    resume=("opencode", "--session", "{id}"), session_meta="ai.opencode/sessionID",
+    resume=("opencode", "--session", "{id}"), transcript="arbiter.transcripts:OPENCODE", session_meta="ai.opencode/sessionID",
     capabilities=frozenset({"transport.plugin-rpc", "input.queue", "pause.checkpoint", "session.attach",
                             "session.multi-conversation", "request.permission", "request.attention", "delivery.mcp",
                             "delivery.plugin-event", "transcript.sqlite"})))

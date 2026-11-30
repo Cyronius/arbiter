@@ -80,6 +80,9 @@ class Manifest:                   # arbiter/bindings.py
     runtime: str                  # "module:Class" of the managed runtime
     resume: tuple                 # argv that reopens a conversation in the vendor's own UI
     session_meta: str             # MCP request metadata key that names the calling conversation
+    transcript: str               # "module:object" for a local reader
+    peer_delivery: str            # "module:callable" for immediate attached delivery
+    shared_host: str              # "module:object" for polling a shared process
 
 class Runtime:                    # what the generic supervisor needs from a managed child
     vendor: str
@@ -237,7 +240,7 @@ Notes grounded in the V2 API:
 - `session.hook("prompt")` can add text, attachments, metadata, and `delivery: "queue"`; it has no typed rejection and does not run for synthetic or shell messages. Use it for first-turn instructions only.
 - `session.hook("context")` affects only the outgoing model call and runs on every one, so cache the instruction text per session. Register `compaction`, `generate`, and `title` separately if instructions must apply there too.
 - MCP calls carry `_meta["ai.opencode/sessionID"]`. It is an **opaque selector, not a credential**: the host token authorizes the principal; `_meta` selects among conversations that principal has attached. A subagent's session ID resolves to its root conversation's Arbiter session. A mismatch or unknown ID is rejected.
-- `permission.asked` becomes an approval and marks `attention`; the plugin delivers the answer through `ctx.permission.reply` as `once` or `reject`, never `always`, and `permission.replied` from the TUI withdraws the approval. This loop ran on 2.4.2 without a model, against a session another client created (§12). `form.created` reaches the plugin with the whole form, so a question becomes an approval too. The plugin context has no form reply; the answer goes through the server's form reply route (§12).
+- `permission.asked` becomes an approval and marks `attention`; the plugin delivers the answer through `ctx.permission.reply` as `once` or `reject`, never `always`, and `permission.replied` from the TUI withdraws the approval. This loop ran on 2.4.2 without a model, against a session another client created (§12). `form.created` reaches the plugin with the whole form, so a question becomes an approval too. With the local HTTP endpoint configured, the plugin posts an answer to the form reply route or cancels the form (§12).
 - A shell command gets no session ID. On 2.4.2 `shell.hook("create.before")` receives only `command`, `cwd`, `timeout`, `shell` and `env`, and OpenCode sets no session variable, so `arbiter hold` or `arbiter run` from an attached OpenCode session's shell cannot join that session's family yet (§12). The hook can set and remove environment variables, which is how the plugin marks agent shells and drops another vendor's inherited session variables.
 - The plugin never calls `ctx.session.update` to add permission rules. Session rules are evaluated after agent rules and the last match wins, so an added `allow` can only restate a decision or widen one (§4.2).
 
@@ -395,7 +398,7 @@ Everything a session would otherwise stop and ask its user becomes an approval: 
 | Claude Code, managed | `control_request` | `control_request` | as attached | Existing supervisor path |
 | Codex, attached | `PermissionRequest` hook returns allow or deny | No hook event | No hook event | Documented for 0.172; not run |
 | Codex, managed | `item/*/requestApproval` | `item/tool/requestUserInput` | `mcpServer/elicitation/request` | Existing supervisor path |
-| OpenCode, attached | `permission.asked`, answered with `ctx.permission.reply` | `form.created` marks the session as waiting. The plugin context has no form reply, so the answer is given in OpenCode | as questions | Permission loop run on 2.4.2 without a model |
+| OpenCode, attached | `permission.asked`, answered with `ctx.permission.reply` | `form.created` raises supported forms when the local reply endpoint is configured. Other forms mark the session as waiting | as questions | Permission loop run on 2.4.2 without a model |
 | OpenCode, managed | ACP permission request | ACP `elicitation/create` in form mode | as questions | Documented; not run |
 | GAIA, managed | `needs_confirmation` | `needs_input` has no answer in its stdio protocol | none | Existing supervisor path |
 
@@ -682,11 +685,11 @@ Built and covered by the unit suite (`python -m unittest discover -s . -p 'test_
 - The normalized prompt, the three answer modes with rules and the judge, approvals for attached sessions through the Claude Code and Codex hooks, and the guard against a session answering its own prompts.
 - OpenCode: the ACP runtime, the plugin and its installer, hosted liveness, subagent aliases and the transcript reader.
 - The board: prompts and forms rendered from the normalized prompt with no vendor shapes, the answer settings, and the per-session board switch.
+- Binding-selected shared-host liveness, immediate message delivery and local transcript readers.
+- Attached OpenCode form replies through an explicitly configured loopback server. Unsupported and unconfigured forms continue in OpenCode.
 
 Not done, or done differently from the sections above:
 
-- **Vendor code that stayed where it was.** Codex app-server hosting is still in `core.py`, peer delivery to Claude and Codex is still in `server.py`, and `transcripts.py` still chooses a reader by vendor name. OpenCode did not need any of the three touched.
-- **Questions in attached OpenCode sessions** only mark the session as waiting (§6.4).
 - **The supervisor does not preapprove the routine tools over ACP.** OpenCode's base policy allows MCP tools; where a user's policy asks, the request goes to the answer policy like any other.
 - **A manifest has `mode` and `binding`** instead of a set of bindings (§3).
 - **The plugin delivers the inbox** with the user's next prompt, after a tool call and at the end of a turn. The last two rely on steering and queueing a prompt, which are among the items in §12 still to check with a model turn.

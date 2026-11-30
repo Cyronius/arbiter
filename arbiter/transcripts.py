@@ -5,6 +5,7 @@ import os
 import re
 import sqlite3
 import stat
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,18 +23,26 @@ def valid_id(value, provider=None):
     return bindings.valid_id(value, provider)
 
 
-def transcript_paths(provider, conversation_id):
-    if not valid_id(conversation_id, provider):
-        return
-    if provider == "gaia":
-        yield from paths_under(gaia.history_dir(), f"{conversation_id}.jsonl")
-    elif provider == "claude":
-        root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
-        yield from paths_under(root, f"*/{conversation_id}.jsonl")
-    elif provider == "codex":
-        root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-        yield from paths_under(root / "sessions", f"*/*/*/rollout-*-{conversation_id}.jsonl")
-        yield from paths_under(root / "archived_sessions", f"rollout-*-{conversation_id}.jsonl")
+def reader(provider):
+    for mode in bindings.MODES:
+        binding = bindings.manifest(provider, mode)
+        if binding and binding.transcript:
+            return bindings.component(binding.transcript)
+
+
+def claude_paths(conversation_id):
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    yield from paths_under(root, f"*/{conversation_id}.jsonl")
+
+
+def codex_paths(conversation_id):
+    root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    yield from paths_under(root / "sessions", f"*/*/*/rollout-*-{conversation_id}.jsonl")
+    yield from paths_under(root / "archived_sessions", f"rollout-*-{conversation_id}.jsonl")
+
+
+def gaia_paths(conversation_id):
+    yield from paths_under(gaia.history_dir(), f"{conversation_id}.jsonl")
 
 
 def paths_under(root, pattern):
@@ -149,10 +158,7 @@ def gaia_messages(row):
             for message in chat_message(role, row.get(key))]
 
 
-READERS = {"codex": codex_messages, "claude": claude_messages, "gaia": gaia_messages}
-
-
-def read_page(file, provider, before):
+def read_page(file, messages_from, before):
     size = os.fstat(file.fileno()).st_size
     end = size if before is None else min(before, size)
     start = max(0, end - PAGE_BYTES)
@@ -176,7 +182,7 @@ def read_page(file, provider, before):
             break
         try:
             row = json.loads(line)
-            batch = READERS[provider](row) if isinstance(row, dict) else []
+            batch = messages_from(row) if isinstance(row, dict) else []
         except (ValueError, TypeError, RecursionError):
             continue
         if batch:
@@ -188,8 +194,8 @@ def read_page(file, provider, before):
 
 
 @contextmanager
-def open_transcript(provider, conversation_id):
-    for path in transcript_paths(provider, conversation_id):
+def open_transcript(source, conversation_id):
+    for path in source.paths(conversation_id) if source.paths else ():
         try:
             # Open only regular provider logs. Avoid following a symlink or blocking on a FIFO.
             if os.name == "nt":
@@ -207,20 +213,42 @@ def open_transcript(provider, conversation_id):
 
 
 def can_resume(provider, guid):
-    if provider == "gaia":
-        return valid_id(guid, provider) and gaia.has_history(guid)
-    if provider == "opencode":
-        return opencode_session(guid) is not None
-    with open_transcript(provider, guid) as file:
+    source = reader(provider)
+    if source is None or not valid_id(guid, provider):
+        return False
+    if source.resume:
+        return source.resume(guid)
+    with open_transcript(source, guid) as file:
         return file is not None
+
+
+def codex_cwd(row, guid):
+    meta = row.get("payload")
+    if row.get("type") == "session_meta" and isinstance(meta, dict) and meta.get("id") == guid:
+        return meta.get("cwd")
+
+
+def claude_cwd(row, guid):
+    if row.get("sessionId") == guid and not row.get("isSidechain"):
+        return row.get("cwd")
+
+
+def opencode_cwd(guid):
+    session = opencode_session(guid)
+    return session["directory"] if session else None
 
 
 def initial_cwd(provider, guid):
     """Recover an old relative --cwd from the matching provider's session metadata."""
-    if provider == "opencode":
-        session = opencode_session(guid)
-        return session["directory"] if session and os.path.isabs(session["directory"] or "") else None
-    with open_transcript(provider, guid) as file:
+    source = reader(provider)
+    if source is None or not valid_id(guid, provider):
+        return None
+    if source.cwd:
+        cwd = source.cwd(guid)
+        return cwd if isinstance(cwd, str) and os.path.isabs(cwd) else None
+    if not source.row_cwd:
+        return None
+    with open_transcript(source, guid) as file:
         if file is None:
             return None
         for line in file.read(PAGE_BYTES).splitlines():
@@ -228,17 +256,10 @@ def initial_cwd(provider, guid):
                 row = json.loads(line)
             except (ValueError, UnicodeDecodeError):
                 continue
-            if not isinstance(row, dict):
-                continue
-            if provider == "codex" and row.get("type") == "session_meta":
-                meta = row.get("payload")
-                cwd = meta.get("cwd") if isinstance(meta, dict) and meta.get("id") == guid else None
-            elif provider == "claude" and row.get("sessionId") == guid and not row.get("isSidechain"):
-                cwd = row.get("cwd")
-            else:
-                continue
-            if isinstance(cwd, str) and os.path.isabs(cwd):
-                return cwd
+            if isinstance(row, dict):
+                cwd = source.row_cwd(row, guid)
+                if isinstance(cwd, str) and os.path.isabs(cwd):
+                    return cwd
     return None
 
 
@@ -369,14 +390,15 @@ def opencode_sample(session_id):
 
 
 def conversation(provider, conversation_id, before=None):
+    source = reader(provider)
+    if source is None or not valid_id(conversation_id, provider):
+        return None
     try:
-        with open_transcript(provider, conversation_id) as file:
+        with open_transcript(source, conversation_id) as file:
             if file is not None:
-                return read_page(file, provider, before)
-        if provider == "gaia":
-            return gaia_history_page(conversation_id, before)
-        if provider == "opencode":
-            return opencode_page(conversation_id, before)
+                return read_page(file, source.row_messages, before)
+        if source.page:
+            return source.page(conversation_id, before)
     except (OSError, sqlite3.Error):
         return None
 
@@ -385,36 +407,36 @@ def token_count(value):
     return type(value) is int and 0 <= value <= 2**53 - 1
 
 
-def context_usage(row, provider):
-    if not isinstance(row, dict):
+def codex_usage(row):
+    payload = row.get("payload")
+    if row.get("type") != "event_msg" or not isinstance(payload, dict) or payload.get("type") != "token_count":
         return None
-    if provider == "codex":
-        payload = row.get("payload")
-        if row.get("type") != "event_msg" or not isinstance(payload, dict) or payload.get("type") != "token_count":
-            return None
-        info = payload.get("info")
-        if not isinstance(info, dict) or not isinstance(info.get("last_token_usage"), dict):
-            return None
-        used = info["last_token_usage"].get("input_tokens")
-        if not token_count(used):
-            return None
-        usage = {"input_tokens": used}
-        window = info.get("model_context_window")
-        if token_count(window) and window:
-            usage["window_tokens"] = window
-        return usage
-    if provider == "claude" and row.get("type") == "assistant" and not row.get("isSidechain"):
-        message = row.get("message")
-        if not isinstance(message, dict) or message.get("model") == "<synthetic>":
-            return None
-        usage = message.get("usage")
-        if not isinstance(usage, dict):
-            return None
-        counts = (usage.get("input_tokens"), usage.get("cache_read_input_tokens", 0),
-                  usage.get("cache_creation_input_tokens", 0))
-        if all(token_count(n) for n in counts) and token_count(sum(counts)):
-            return {"input_tokens": sum(counts)}
-    return None
+    info = payload.get("info")
+    if not isinstance(info, dict) or not isinstance(info.get("last_token_usage"), dict):
+        return None
+    used = info["last_token_usage"].get("input_tokens")
+    if not token_count(used):
+        return None
+    usage = {"input_tokens": used}
+    window = info.get("model_context_window")
+    if token_count(window) and window:
+        usage["window_tokens"] = window
+    return usage
+
+
+def claude_usage(row):
+    if row.get("type") != "assistant" or row.get("isSidechain"):
+        return None
+    message = row.get("message")
+    if not isinstance(message, dict) or message.get("model") == "<synthetic>":
+        return None
+    usage = message.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    counts = (usage.get("input_tokens"), usage.get("cache_read_input_tokens", 0),
+              usage.get("cache_creation_input_tokens", 0))
+    if all(token_count(n) for n in counts) and token_count(sum(counts)):
+        return {"input_tokens": sum(counts)}
 
 
 @dataclass
@@ -477,12 +499,15 @@ def codex_title(conversation_id):
 
 def sample_context(provider, conversation_id, previous=None):
     """Read new complete records, bounding work on first observation or after a large append."""
-    if provider == "opencode":
+    source = reader(provider)
+    if source is None or not valid_id(conversation_id, provider):
+        return None
+    if source.sample:
         try:
-            return opencode_sample(conversation_id) if valid_id(conversation_id, provider) else None
+            return source.sample(conversation_id)
         except sqlite3.Error:
             return None
-    with open_transcript(provider, conversation_id) as file:
+    with open_transcript(source, conversation_id) as file:
         if file is None:
             return None
         current = os.fstat(file.fileno())
@@ -499,22 +524,54 @@ def sample_context(provider, conversation_id, previous=None):
         offset = current.st_size - len(lines.pop())
         if not aligned and lines:
             lines.pop(0)
-        marker = b'"token_count"' if provider == "codex" else b'"usage"'
-        for line in reversed(lines):
-            if marker not in line:
-                continue
-            try:
-                reading = context_usage(json.loads(line), provider)
-            except (ValueError, RecursionError):
-                continue
-            if reading is not None:
-                usage = reading
-                break
-        if provider == "claude":
+        if source.row_usage:
+            for line in reversed(lines):
+                if source.usage_marker not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                    reading = source.row_usage(row) if isinstance(row, dict) else None
+                except (ValueError, RecursionError):
+                    continue
+                if reading is not None:
+                    usage = reading
+                    break
+        if source.scan_titles:
             fresh = titles is None
-            titles = scan_titles(lines, dict(titles or {}))
+            titles = source.scan_titles(lines, dict(titles or {}))
             if fresh and not titles and start > 0:
                 # First look at a long conversation: its title may predate the tail just read.
                 file.seek(0)
-                titles = scan_titles(iter(file.readline, b""), titles)
+                titles = source.scan_titles(iter(file.readline, b""), titles)
         return ContextSample(current, offset, usage, titles)
+
+
+
+def lookup_title(provider, guid):
+    source = reader(provider)
+    if source and source.lookup_title:
+        return source.lookup_title(guid)
+
+
+@dataclass(frozen=True)
+class Reader:
+    paths: Callable | None = None
+    row_messages: Callable | None = None
+    row_cwd: Callable | None = None
+    row_usage: Callable | None = None
+    usage_marker: bytes = b""
+    scan_titles: Callable | None = None
+    lookup_title: Callable | None = None
+    page: Callable | None = None
+    resume: Callable | None = None
+    cwd: Callable | None = None
+    sample: Callable | None = None
+
+
+CODEX = Reader(paths=codex_paths, row_messages=codex_messages, row_cwd=codex_cwd,
+               row_usage=codex_usage, usage_marker=b'"token_count"', lookup_title=codex_title)
+CLAUDE = Reader(paths=claude_paths, row_messages=claude_messages, row_cwd=claude_cwd,
+                row_usage=claude_usage, usage_marker=b'"usage"', scan_titles=scan_titles)
+GAIA = Reader(paths=gaia_paths, row_messages=gaia_messages, page=gaia_history_page, resume=gaia.has_history)
+OPENCODE = Reader(page=opencode_page, resume=lambda guid: opencode_session(guid) is not None,
+                  cwd=opencode_cwd, sample=opencode_sample)

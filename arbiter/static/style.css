@@ -168,15 +168,24 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 12px; }
 .reservation-group .reservations li { padding: .5rem .9rem; }
 .reservation-group + .reservation-group { border-top: 1px solid var(--line); }
 .reservation-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .5rem; }
-.approval { padding: .9rem 1.15rem; display: grid; gap: .45rem; }
+.approval { padding: 1rem 1.15rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+.approval-heading { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: .35rem .8rem; }
+.approval-heading p { margin-top: .2rem; font-size: .84rem; }
+.approval-command { padding: .65rem .75rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--background); }
+.approval-response { display: grid; gap: .75rem; max-width: 34rem; }
+.approval details { color: var(--muted); font-size: .82rem; }
+.approval summary { width: fit-content; cursor: pointer; }
 .approval + .approval { border-top: 1px solid var(--line); }
 .button-row { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin-top: .35rem; }
-.approval-field { display: grid; gap: .25rem; margin: .55rem 0 0; padding: 0; border: 0; min-width: 0; font-size: .85rem; font-weight: 650; }
+.approval-field { display: grid; gap: .25rem; margin: 0; padding: 0; border: 0; min-width: 0; font-size: .85rem; font-weight: 650; }
 .approval-field small { font-weight: 400; }
-.approval-field input, .approval-field select { max-width: 32rem; font-weight: 400; }
+.approval-field input, .approval-field select, .approval-field textarea { max-width: 100%; font-weight: 400; }
+.approval-custom { display: grid; gap: .25rem; }
 .approval-field legend { padding: 0; }
 .answer-settings { margin-top: 2rem; padding-top: 1.4rem; border-top: 1px solid var(--line); }
 .model-fields.answer-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.answer-rule-count { margin-top: .5rem; }
+.answer-board-option { border-top: 1px solid var(--line); padding-top: .75rem; }
 .feed { list-style: none; margin: 0; padding: 0; }
 .feed li { display: grid; grid-template-columns: 3rem minmax(0, 1fr); gap: .55rem; padding: .8rem 1.15rem; font-size: .9rem; }
 .feed li + li { border-top: 1px solid var(--line); }

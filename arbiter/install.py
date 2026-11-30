@@ -22,7 +22,7 @@ UNIT = "arbiter.service"
 
 SKILL = """---
 name: arbiter
-description: Take turns with shared machine resources (GPU, NPU, network, ports, test databases, disk, the whole machine for benchmarks) across parallel Claude Code and Codex sessions, and answer coordination requests from other sessions. Use before GPU/NPU runs, benchmarks, heavy builds, large downloads, or anything using a shared port or database, and whenever a command is held with "WAIT, not a refusal" or an [Arbiter] note arrives.
+description: Take turns with shared machine resources (GPU, NPU, network, ports, test databases, disk, the whole machine for benchmarks) across parallel Claude Code, Codex, and OpenCode sessions, and answer coordination requests from other sessions. Use before GPU/NPU runs, benchmarks, heavy builds, large downloads, or anything using a shared port or database, and whenever a command is held with "WAIT, not a refusal" or an [Arbiter] note arrives.
 ---
 
 # Arbiter

@@ -1,5 +1,6 @@
 """OpenCode: the managed ACP runtime, the installed plugin, hosted liveness and the transcript reader."""
 import argparse
+import base64
 import json
 import os
 import queue
@@ -11,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -419,9 +421,59 @@ class PluginTests(unittest.TestCase):
         self.assertIn("arbiter report tool", prompt)
         self.assertEqual(self.store.snapshot()["commands"][command["id"]]["state"], "delivered")
 
+        for event, delivery in [("session.tool.success", "steer"), ("session.execution.succeeded", "queue")]:
+            self.store.apply("operator_message", {"to": session["id"], "text": f"Test {delivery}"})
+            step(do="event", type=event, data={"sessionID": SES})
+            delivered = step(do="record")["prompts"][-1]
+            self.assertEqual((delivered["sessionID"], delivered["delivery"]), (SES, delivery))
+            self.assertIn(f"Test {delivery}", delivered["text"])
+
         step(do="event", type="session.deleted", data={"sessionID": SES})
         ended = self.store.snapshot()["sessions"][session["id"]]
         self.assertEqual((ended["state"], ended["status"]), ("finished", "Conversation deleted"))
+        step(do="stop")
+
+    def test_attached_forms_reply_and_cancel_on_the_local_server(self):
+        requests = queue.Queue()
+
+        class FormServer(BaseHTTPRequestHandler):
+            def respond(self):
+                size = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(size)) if size else None
+                requests.put((self.command, self.path, self.headers.get("Authorization"), body))
+                self.send_response(204)
+                self.end_headers()
+
+            do_POST = do_DELETE = respond
+
+            def log_message(self, *args):
+                pass
+
+        http = ThreadingHTTPServer(("127.0.0.1", 0), FormServer)
+        self.addCleanup(http.server_close)
+        thread = threading.Thread(target=http.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(http.shutdown)
+        step = self.drive({"ARBITER_OPENCODE_URL": f"http://127.0.0.1:{http.server_port}", "OPENCODE_PASSWORD": "fixture"})
+        auth = "Basic " + base64.b64encode(b"opencode:fixture").decode()
+        fields = [{"key": "choice", "type": "string", "required": True, "default": "yes"}]
+        for verb, decision, values, expected in [("POST", "allow", {"choice": "yes"}, {"answer": {"choice": "yes"}}),
+                                                ("DELETE", "deny", {}, None)]:
+            form_id = "frm_" + decision
+            step(do="event", type="form.created", data={"form": {"sessionID": SES, "id": form_id, "title": "Question", "fields": fields}})
+            approval = next(a for a in self.store.snapshot()["approvals"].values() if a.get("key") == form_id)
+            self.assertEqual(approval["prompt"]["fields"][0]["default"], "yes")
+            self.store.apply("approval_answer", {"session": approval["session"], "approval": approval["id"],
+                                                "answer": {"decision": decision, "values": values}})
+            path = f"/api/session/{SES}/form/{form_id}" + ("/reply" if decision == "allow" else "")
+            self.assertEqual(requests.get(timeout=3), (verb, path, auth, expected))
+
+        form_id = "frm_terminal"
+        step(do="event", type="form.created", data={"form": {"sessionID": SES, "id": form_id, "title": "Question", "fields": fields}})
+        step(do="event", type="form.replied", data={"sessionID": SES, "id": form_id})
+        approval = next(a for a in self.store.snapshot()["approvals"].values() if a.get("key") == form_id)
+        self.assertEqual(approval["state"], "expired")
+        self.assertTrue(requests.empty())
         step(do="stop")
 
     def test_under_a_supervisor_the_plugin_only_guards(self):

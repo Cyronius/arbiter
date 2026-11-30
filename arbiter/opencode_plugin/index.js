@@ -13,6 +13,7 @@
 //
 // Under `arbiter agent opencode` the supervisor does most of that itself, so the plugin only
 // guards shell commands and marks agent shells. Every failure here allows the call.
+import { Buffer } from "node:buffer"
 import { readFileSync, statSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -51,7 +52,7 @@ function credentials(settings) {
   return { managed: null, ...read(), refresh: read }
 }
 
-function daemon(auth) {
+function daemon(auth, lifetime) {
   async function request(path, body, ms) {
     const unix = auth.url.startsWith("unix://")
     const target = unix ? "http://localhost" + path : auth.url + path
@@ -59,7 +60,7 @@ function daemon(auth) {
       method: body === undefined ? "GET" : "POST",
       headers: { Authorization: "Bearer " + auth.token, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(ms),
+      signal: AbortSignal.any([lifetime, AbortSignal.timeout(ms)]),
     }
     if (unix) options.unix = auth.url.slice("unix://".length)
     const response = await fetch(target, options)
@@ -80,6 +81,34 @@ function daemon(auth) {
   return {
     action: (action, data, ms = REQUEST_MS) => retrying("/api/action", { action, data }, ms),
     state: (cursor) => retrying(cursor == null ? "/api/state" : `/api/state?wait=${cursor}&timeout=5`, undefined, REQUEST_MS),
+  }
+}
+
+// OpenCode 2.4 observes forms in its plugin context and serves replies over HTTP.
+function formResponder(address, password) {
+  if (!address || !password) return null
+  let url
+  try {
+    url = new URL(address)
+  } catch {
+    return null
+  }
+  if (!["http:", "https:"].includes(url.protocol) || !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname) ||
+      url.username || url.password || url.pathname !== "/" || url.search || url.hash) return null
+  const headers = { "Content-Type": "application/json", Authorization: "Basic " + Buffer.from("opencode:" + password).toString("base64") }
+  return async (sessionID, formID, response) => {
+    const path = `/api/session/${encodeURIComponent(sessionID)}/form/${encodeURIComponent(formID)}`
+    const cancel = response?.cancel === true
+    if (!cancel && !response?.answer) return
+    const result = await fetch(new URL(path + (cancel ? "" : "/reply"), url), {
+      method: cancel ? "DELETE" : "POST",
+      headers,
+      body: cancel ? undefined : JSON.stringify({ answer: response.answer }),
+      redirect: "error",
+      signal: AbortSignal.timeout(BRIEF_MS),
+    })
+    // A reply in the OpenCode UI may have already settled this form.
+    if (!result.ok && result.status !== 409) throw new Error(`OpenCode form response: HTTP ${result.status}`)
   }
 }
 
@@ -134,14 +163,15 @@ export default {
       log("not active:", error.message)
       return
     }
-    const arbiter = daemon(auth)
+    const controller = new AbortController()
+    const arbiter = daemon(auth, controller.signal)
     const active = tested(ctx.app?.version)
     if (!active) log(`OpenCode ${ctx.app?.version} is outside the tested range; attaching and observing only`)
 
     const parents = new Map() // subagent session -> the session that started it
     const known = new Map() // root conversation -> { session, name, minutes }
     const pending = new Map() // Arbiter approval -> { sessionID, requestID }
-    const asked = new Map() // OpenCode permission request -> Arbiter approval
+    const asked = new Map() // OpenCode permission or form request -> Arbiter approval
     const recent = [] // shell commands just evaluated, to tell a shell which conversation it belongs to
     const checked = new Map() // root conversation -> when its inbox was last read
 
@@ -201,6 +231,8 @@ export default {
 
     if (auth.managed) return // the supervisor owns MCP, the inbox, approvals and liveness
 
+    const replyForm = formResponder(process.env.ARBITER_OPENCODE_URL, process.env.OPENCODE_PASSWORD)
+
     await ctx.mcp.transform((editor) => {
       editor.set("arbiter", {
         type: "local",
@@ -236,14 +268,26 @@ export default {
 
     async function deliver(sessionID, delivery) {
       const root = rootOf(sessionID)
-      if (Date.now() - (checked.get(root) ?? 0) < 2_000) return
+      if (delivery === "steer" && Date.now() - (checked.get(root) ?? 0) < 2_000) return
       checked.set(root, Date.now())
       const text = inboxText((await ask(root, { collect: true })).inbox)
       if (!text) return
       try {
         await ctx.session.prompt({ sessionID: root, text, delivery })
-      } catch {
+      } catch (error) {
+        if (delivery !== "steer") throw error
         await ctx.session.prompt({ sessionID: root, text, delivery: "queue" })
+      }
+    }
+
+    async function forwardRequest(sessionID, request, attention, deliverAnswer) {
+      const out = (await ask(sessionID, { request, attention })).request ?? {}
+      if (out.response) {
+        if (active) await deliverAnswer(out.response)
+      } else if (out.approval) {
+        pending.set(out.approval, { requestID: attention.key, deliverAnswer })
+        asked.set(attention.key, out.approval)
+        void watchAnswers()
       }
     }
 
@@ -251,19 +295,30 @@ export default {
       const request = { method: "opencode/permission", key: data.id, concurrent: true,
         params: { action: data.action, resources: data.resources ?? [], message: data.message } }
       const attention = { kind: "permission", key: data.id, detail: `${data.action}: ${(data.resources ?? []).join(", ")}`.slice(0, 500) }
-      const out = (await ask(data.sessionID, { request, attention })).request ?? {}
-      if (out.response) return reply(data.sessionID, data.id, out.response)
-      if (out.approval) {
-        pending.set(out.approval, { sessionID: data.sessionID, requestID: data.id })
-        asked.set(data.id, out.approval)
-        void watchAnswers()
-      }
+      await forwardRequest(data.sessionID, request, attention, async (response) => {
+        // An Arbiter answer covers exactly one call.
+        if (["once", "reject"].includes(response?.decision)) {
+          await ctx.permission.reply({ sessionID: data.sessionID, requestID: data.id, decision: response.decision, message: response.message ?? null })
+        }
+      })
     }
 
-    // Only "once" or "reject" ever reach OpenCode: an Arbiter answer covers one call.
-    async function reply(sessionID, requestID, response) {
-      if (!active || !["once", "reject"].includes(response?.decision)) return
-      await ctx.permission.reply({ sessionID, requestID, decision: response.decision, message: response.message ?? null })
+    async function onForm(form) {
+      if (!form?.sessionID || !form.id) return
+      const attention = { kind: "input", key: form.id, detail: String(form.title ?? "").slice(0, 500) }
+      if (!active || !replyForm) {
+        await ask(form.sessionID, { attention })
+        return
+      }
+      const request = { method: "opencode/form", key: form.id, concurrent: true, params: { form: { title: form.title, fields: form.fields } } }
+      await forwardRequest(form.sessionID, request, attention, (response) => replyForm(form.sessionID, form.id, response))
+    }
+
+    async function settleRequest(sessionID, requestID) {
+      const approval = asked.get(requestID)
+      asked.delete(requestID)
+      if (approval && pending.delete(approval)) await ask(sessionID, { request_withdrawn: approval, resolve: requestID })
+      else await ask(sessionID, { resolve: requestID })
     }
 
     let watching = false
@@ -272,7 +327,7 @@ export default {
       watching = true
       try {
         let cursor = null
-        while (pending.size) {
+        while (!controller.signal.aborted && pending.size) {
           const state = await arbiter.state(cursor)
           cursor = state.cursor
           for (const [approval, where] of [...pending]) {
@@ -280,11 +335,13 @@ export default {
             if (found?.state === "pending") continue
             pending.delete(approval)
             asked.delete(where.requestID)
-            if (found?.state === "answered") await reply(where.sessionID, where.requestID, found.response).catch((e) => log("answer not delivered:", e.message))
+            if (active && found?.state === "answered") {
+              await where.deliverAnswer(found.response).catch((e) => log("answer not delivered:", e.message))
+            }
           }
         }
       } catch (error) {
-        log("stopped watching for answers:", error.message)
+        if (!controller.signal.aborted) log("stopped watching for answers:", error.message)
       } finally {
         watching = false
       }
@@ -311,20 +368,15 @@ export default {
         case "permission.asked":
           await onPermission(data)
           break
-        case "permission.replied": {
-          const approval = asked.get(data.requestID)
-          asked.delete(data.requestID)
-          if (approval && pending.delete(approval)) await ask(data.sessionID, { request_withdrawn: approval, resolve: data.requestID })
-          else await ask(data.sessionID, { resolve: data.requestID })
+        case "permission.replied":
+          await settleRequest(data.sessionID, data.requestID)
           break
-        }
         case "form.created":
-          // The plugin context has no form reply, so a question is only marked as waiting.
-          await ask(data.form.sessionID, { attention: { kind: "input", key: data.form.id, detail: String(data.form.title ?? "").slice(0, 500) } })
+          await onForm(data.form)
           break
         case "form.replied":
         case "form.cancelled":
-          await ask(data.sessionID, { resolve: data.id })
+          await settleRequest(data.sessionID, data.id)
           break
         case "session.tool.success":
         case "session.tool.failed":
@@ -336,7 +388,6 @@ export default {
       }
     }
 
-    const controller = new AbortController()
     // Detached on purpose: an awaited subscription loop would stop setup before it returns.
     void (async () => {
       const types = ["session.created", "session.deleted", "session.archived", "permission.asked", "permission.replied", "form.created",
@@ -362,6 +413,8 @@ export default {
     }, HEARTBEAT_MS)
     return () => {
       clearInterval(beat)
+      pending.clear()
+      asked.clear()
       controller.abort() // liveness then follows the daemon's rule for a silent host
     }
   },

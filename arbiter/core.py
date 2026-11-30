@@ -105,8 +105,9 @@ class Store:
         telemetry = initial_telemetry or {}
         self.available_mb = telemetry.get("available_mb")
         self.cpu_busy = telemetry.get("cpu_busy")
-        # Conversations the shared Codex app server has open, and when that was read (monotonic).
-        self.codex_loaded, self.codex_loaded_at = set(), None
+        self.shared_hosts = bindings.shared_hosts()
+        # Open conversations and the monotonic time of each vendor's last successful poll.
+        self.host_loaded = {}
         self.gpu_pressure = telemetry.get("gpu_pressure", [])
         self.recovered_since: float | None = None
         self.pending: list = []
@@ -295,36 +296,38 @@ class Store:
             for key in ("pid", "pid_start", "boot_id"):
                 s.pop(key, None)
             return
-        if s.get("provider") == "codex" and not s.get("cancel_requested") and self.codex_hosts(s) is True:
-            # The process was the shared Codex app server, which restarted; the conversation lives on there.
-            self.host_on_codex(s, mono)
+        if not s.get("cancel_requested") and self.shared_host_has(s) is True:
+            # The shared host process restarted; the conversation lives on there.
+            self.adopt_shared_host(s, mono)
             return
         s["outcome"] = "cancelled" if s.get("cancel_requested") else "unknown"
         self.end(s, now, failed=True, status="Owner process exited; " + ("cancelled" if s.get("cancel_requested") else "outcome unknown"), event="session.reaped")
 
-    def codex_hosts(self, s: dict) -> bool | None:
-        """Whether the shared Codex app server has this conversation open (None: no fresh reading)."""
-        if self.codex_loaded_at is None or time.monotonic() - self.codex_loaded_at > 150:
+    def shared_host_has(self, s: dict) -> bool | None:
+        """Whether the vendor's shared host has the conversation open, if its poll is fresh."""
+        loaded, observed = self.host_loaded.get(s.get("provider"), ((), 0))
+        if not observed or time.monotonic() - observed > 150:
             return None
-        return s.get("external_id") in self.codex_loaded
+        return s.get("external_id") in loaded
 
-    def host_on_codex(self, s: dict, mono: float) -> None:
+    def adopt_shared_host(self, s: dict, mono: float) -> None:
         for key in ("pid", "pid_start", "boot_id"):
             s.pop(key, None)
-        s["hosted"] = "codex"
+        s["hosted"] = s["provider"]
         self.beats[s["id"]] = mono
-        self.revive(s, "conversation is open in the Codex app server")
+        self.revive(s, self.shared_hosts[s["provider"]].active)
 
     def check_hosted(self, s: dict, now: float, mono: float) -> None:
-        """A conversation hosted by the shared Codex app server lives while the server has it open."""
-        hosted = self.codex_hosts(s)
+        """A hosted conversation lives while the shared host has it open."""
+        host = self.shared_hosts[s["hosted"]]
+        hosted = self.shared_host_has(s)
         if hosted:
             self.beats[s["id"]] = mono
-            self.revive(s, "conversation is open in the Codex app server")
+            self.revive(s, host.active)
         elif hosted is False and not self.workers_alive(s):
-            self.end(s, now, failed=False, status="Codex closed the conversation")
+            self.end(s, now, failed=False, status=host.closed)
         elif s["state"] != "stale" and mono - self.beats.setdefault(s["id"], mono) > self.stale_seconds:
-            self.mark_stale(s, "the Codex app server cannot be reached; reservations retained")
+            self.mark_stale(s, host.unreachable)
 
     def check_plugin_host(self, s: dict, now: float, mono: float) -> None:
         """A conversation a vendor plugin attached lives by that plugin's heartbeat.
@@ -391,7 +394,7 @@ class Store:
         return s
 
     def _g_attach(self, d: dict, now: float) -> dict:
-        """Find or register the Arbiter session of an existing Claude Code or Codex conversation."""
+        """Find or register the Arbiter session of an existing vendor conversation."""
         provider, external = d.get("provider"), text(d.get("external_id"), "external_id", 200)
         if provider not in bindings.vendors():
             raise ValueError("unknown provider")
@@ -414,8 +417,8 @@ class Store:
         s = self._g_register({"name": name[:100], "kind": provider, "cwd": cwd, "pid": pid, "provider": provider,
                               "external_id": external, "capabilities": bindings.capabilities(provider, "attached"),
                               "status": "Attached"}, now)
-        if provider == "codex" and not pid and self.codex_hosts(s):
-            self.host_on_codex(s, time.monotonic())
+        if not pid and self.shared_host_has(s):
+            self.adopt_shared_host(s, time.monotonic())
         return s
 
     def conversation_session(self, provider, external) -> dict | None:
@@ -584,8 +587,9 @@ class Store:
     def _g_tick(self, d: dict, now: float) -> dict:
         self.available_mb = d.get("available_mb", self.available_mb)
         self.cpu_busy = d.get("cpu_busy", self.cpu_busy)
-        if d.get("codex_loaded") is not None:
-            self.codex_loaded, self.codex_loaded_at = set(d["codex_loaded"]), time.monotonic()
+        for vendor, loaded in d.get("host_loaded", {}).items():
+            if vendor in self.shared_hosts and loaded is not None:
+                self.host_loaded[vendor] = set(loaded), time.monotonic()
         self.gpu_pressure = d.get("gpu_pressure", self.gpu_pressure)
         self.config.refresh()
         mono = time.monotonic()
@@ -601,7 +605,7 @@ class Store:
                     s["attention"] = notes
             if s.get("pid"):
                 self.check_owner(s, now, mono)
-            elif s.get("hosted") == "codex":
+            elif s.get("hosted") in self.shared_hosts:
                 self.check_hosted(s, now, mono)
             elif "transport.plugin-rpc" in s.get("capabilities", ()):
                 self.check_plugin_host(s, now, mono)

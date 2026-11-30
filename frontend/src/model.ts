@@ -56,6 +56,7 @@ export interface PromptField {
   required?: boolean;
   options?: {value: string | number; label: string}[];
   custom?: boolean;
+  default?: FormValue;
 }
 
 /** What a session asks its user, in the one form every vendor's request is turned into. */
