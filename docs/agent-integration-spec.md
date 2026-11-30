@@ -2,7 +2,7 @@
 
 Status: **implemented, with the exceptions in §13**. Target: Arbiter 0.2 / OpenCode V2 (verified against `opencode v2.4.2` and the V2 docs on 2026-11-28; revised after an Opus 5.5 critique on 2026-11-28; open questions settled on 2026-11-29 with checks against an isolated `opencode 2.4.2` server, §12).
 
-This document defines the contract between Arbiter and the coding agents it coordinates. It is a *clean redesign*: existing adapters, state, and CLI surface may change. Backwards compatibility is handled by a migration, not by keeping vendor-specific branches forever.
+This design document describes the changes to the integration. See the [agent API reference](agent-api.md) for the implemented tool signatures and adapter interfaces.
 
 Sources: `arbiter/core.py`, `arbiter/adapters.py`, `arbiter/mcp.py`, `arbiter/hook.py`, `arbiter/identity.py`, `arbiter/install.py`, `arbiter/server.py`, `arbiter/client.py`, `arbiter/guard.py`, `arbiter/transcripts.py`, `arbiter/recovery.py`, `docs/protocols.md`. OpenCode: <https://opencode.ai/docs/build/plugins/server>, <https://opencode.ai/docs/permissions>, <https://opencode.ai/docs/mcp-servers>, <https://opencode.ai/docs/cli/acp>, <https://opencode.ai/docs/plugins>, <https://opencode.ai/docs/api> and its OpenAPI document. Hooks: <https://code.claude.com/docs/en/hooks>, <https://learn.chatgpt.com/docs/hooks>.
 
@@ -329,9 +329,9 @@ The supervisor derives behavior from tokens:
 
 ### 5.4 Error model and re-entrancy
 
-Bindings raise `BindingError(kind, message)` with kinds `unavailable`, `protocol`, `denied`, `timeout`, `vendor`. The supervisor maps them to Arbiter failures, never to silent success. A broken advisory integration reports on stderr and allows work; a broken managed integration reports `failed` and leaves reservations to liveness reconciliation.
+Advisory integrations report daemon failures on stderr and allow the vendor to continue. Managed runtime exceptions propagate to the supervisor, which records a failed exit if all tracked work has stopped. Liveness reconciliation retains reservations while tracked work survives.
 
-`arbiter_reserve(checkpoint_id)` and `arbiter_checkpoint(command_id, safe, status, reservation)` are idempotent on their IDs. An MCP timeout followed by a retry must not create a second reservation or fail with "no pending pause request".
+An identical resource request can reuse an active bundle. A checkpoint retry succeeds while the session is paused. A retry that arrives after resume must reconcile scheduler state before continuing. See [waiting and retries](agent-api.md#waiting-and-retries).
 
 ---
 

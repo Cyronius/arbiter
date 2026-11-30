@@ -1,5 +1,7 @@
 # Protocol investigation
 
+Use the [agent API reference](agent-api.md) for the current model and adapter contract.
+
 Inspected locally on 2026-11-08: Codex CLI 0.167.0 and Claude Code 2.1.319. No existing conversations, inbox sockets, credentials, or global agent settings were modified. Dibs was not found in the inspected workspace or command path.
 
 ## Codex
@@ -26,7 +28,7 @@ The installed executable answered a `control_request` with subtype `initialize` 
 
 Incoming managed-session prompts are queued stream input. Arbiter does not claim that this interrupts an active tool or that delivery is immediate. A safe pause is confirmed only through the Arbiter MCP checkpoint tool.
 
-Claude also has documented [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging) through a per-session inbox socket. Arbiter does not use it; existing sessions are reached through lifecycle hooks instead (below).
+Arbiter can deliver operator messages directly to an attached Claude Code session through its per-session inbox socket. The hook inbox is the fallback. [Cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)
 
 ## Existing sessions: lifecycle hooks
 

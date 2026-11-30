@@ -296,6 +296,8 @@ For manual integrations, `register [--pid N]`, `reserve`, `heartbeat`, `report`,
 
 ## Local API and storage
 
+See the [agent API reference](docs/agent-api.md) for MCP tool schemas, model behavior, and the adapter contract.
+
 The daemon listens only on `127.0.0.1` (port 7483). Browser writes require the same origin. API requests require a bearer token or the board's HttpOnly, SameSite cookie. Sign in via a one-time link from `arbiter open` on either platform, or with Linux PAM on Linux. Host checks reject DNS rebinding.
 
 The **operator token** (in `connection.json`) can do everything; hooks and CLI commands run as your user and use it. A **session token** can only act on its own session and the job/hold sessions it registered: report, reserve, release, checkpoint, message, acknowledge, finish, track, extend, requeue, raise approval requests. It cannot answer approvals, pause or resume sessions, or read the event stream. A **host token** belongs to one vendor's plugin, today OpenCode's. It is kept in `host-token.<vendor>` in the state directory, readable only by you, and may attach that vendor's conversations and act as the sessions it attached; it cannot answer approvals or use operator controls. `arbiter host-token opencode` prints its path and `--rotate` replaces it. This is not a sandbox: a process running as your user can read `connection.json`.
