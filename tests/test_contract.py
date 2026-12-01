@@ -31,6 +31,7 @@ def make_store(test, **config):
 
 
 class BindingTests(unittest.TestCase):
+    # Traces: AGENT-BINDING-REGISTRY
     def test_every_manifest_uses_the_closed_vocabulary_and_one_id_pattern_per_vendor(self):
         self.assertEqual(bindings.vendors(), {"codex", "claude", "gaia", "opencode"})
         for vendor in bindings.vendors():
@@ -43,6 +44,7 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(bindings.managed(), ["claude", "codex", "gaia", "opencode"])
         self.assertEqual(bindings.attachable(), ["claude", "codex", "opencode"])
 
+    # Traces: AGENT-RUNTIME-CONTRACT
     def test_managed_runtimes_share_one_supervisor_contract(self):
         for vendor in bindings.managed():
             runtime = bindings.runtime(vendor)
@@ -51,6 +53,7 @@ class BindingTests(unittest.TestCase):
             for method in ("message", "handle", "answer", "start", "exit_error", "cleanup"):
                 self.assertTrue(callable(getattr(runtime, method)), f"{vendor}.{method}")
 
+    # Traces: AGENT-BINDING-REGISTRY
     def test_reserved_names_unknown_capabilities_and_conflicting_patterns_are_refused(self):
         make = lambda **kw: bindings.Manifest(**{"id": "acme", "title": "Acme", "mode": "managed", "binding": "x",  # noqa: E731
                                                  "capabilities": frozenset({"input.queue"}), "id_pattern": "a+", **kw})
@@ -61,12 +64,14 @@ class BindingTests(unittest.TestCase):
             bindings.register(bindings.Manifest(id="codex", title="Codex", mode="attached", binding="hooks",
                                                 capabilities=frozenset({"session.attach"}), id_pattern="x+"))
 
+    # Traces: AGENT-CONVERSATION-IDS
     def test_conversation_ids_are_validated_per_vendor(self):
         self.assertTrue(bindings.valid_id(UUID, "claude") and bindings.valid_id(UUID, "codex"))
         self.assertTrue(bindings.valid_id(SES, "opencode") and bindings.valid_id("deadbeef01", "gaia"))
         for value, vendor in ((SES, "claude"), (UUID, "opencode"), ("ses_../../x", "opencode"), ("ses_short", "opencode"), (None, "codex"), (UUID, "job")):
             self.assertFalse(bindings.valid_id(value, vendor), (value, vendor))
 
+    # Traces: AGENT-THIRD-PARTY-BINDINGS
     def test_third_party_bindings_load_only_when_allowlisted(self):
         extra = bindings.Manifest(id="acme", title="Acme", mode="managed", binding="x", capabilities=frozenset({"input.queue"}), id_pattern="a+")
 
@@ -82,6 +87,7 @@ class BindingTests(unittest.TestCase):
             self.assertEqual(bindings.discover(["acme"]), ["acme"])
         self.assertIn("acme", bindings.kinds())
 
+    # Traces: AGENT-CAPABILITY-MIGRATION
     def test_legacy_capabilities_are_rewritten_for_live_and_finished_sessions(self):
         legacy = {"codex": ["stdio-json-rpc", "steer-active-turn", "cooperative-pause", "resume-thread", "mcp"],
                   "claude": ["stream-json", "queued-input", "cooperative-pause-at-input-boundary", "resume-session", "mcp"],
@@ -115,6 +121,7 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(sessions[done]["capabilities"], ["delivery.plugin-event", "session.attach", "delivery.cli"])
         self.assertEqual(bindings.mode_of(sessions[done]), "attached")
 
+    # Traces: AGENT-RUNTIME-CONTRACT
     def test_supervisor_wording_follows_the_vendors_delivery_capability(self):
         from arbiter.adapters import vocabulary
         self.assertIn("checkpoint tool", vocabulary("codex")["checkpoint"])
@@ -126,6 +133,7 @@ class PrincipalTests(unittest.TestCase):
     def setUp(self):
         self.store = make_store(self)
 
+    # Traces: BOARD-PRINCIPALS
     def test_every_store_action_is_classified_exactly_once(self):
         handlers = {name[3:] for name in dir(Store) if name.startswith(("_g_", "_a_"))}
         groups = (server.INTERNAL_ACTIONS, server.SESSION_ACTIONS, server.OPERATOR_ACTIONS)
@@ -136,6 +144,7 @@ class PrincipalTests(unittest.TestCase):
         for forbidden in ("approval_answer", "control", "recover", "save_settings", "save_answers", "session_answers", "conversation"):
             self.assertNotIn(forbidden, server.SESSION_ACTIONS | server.HOST_ACTIONS | server.HOST_ATTACH)
 
+    # Traces: BOARD-HOST-TOKEN
     def test_a_host_token_acts_only_for_its_own_vendors_attached_sessions(self):
         mine = self.store.apply("attach", {"provider": "opencode", "external_id": SES, "cwd": "/p"})["id"]
         theirs = self.store.apply("attach", {"provider": "claude", "external_id": UUID, "cwd": "/p", "pid": 100})["id"]
@@ -152,6 +161,7 @@ class PrincipalTests(unittest.TestCase):
             self.assertIsNotNone(allowed(action, session=mine), action)
         self.assertIsNotNone(allowed("hook", provider="opencode", session=theirs))
 
+    # Traces: BOARD-HOST-TOKEN
     def test_host_tokens_survive_restarts_rotate_on_request_and_refuse_loose_files(self):
         from types import SimpleNamespace
         directory = tempfile.TemporaryDirectory()
@@ -178,6 +188,7 @@ class McpTests(unittest.TestCase):
         self.client.inbox = self.store.inbox
         self.client.wait = lambda sid, reservation=None: self.store.snapshot()
 
+    # Traces: AGENT-MCP-TOOLS
     def test_canonical_names_and_the_older_prefixed_aliases_both_work(self):
         sid = self.store.apply("register", {"name": "x"})["id"]
         self.assertEqual({name for name, *_ in mcp.TOOLS}, {"report", "reserve", "release", "inbox", "checkpoint", "message", "ack_message", "finish"})
@@ -188,6 +199,7 @@ class McpTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown tool"):
             mcp.execute(self.client, sid, "arbiter_arbiter_report", {})
 
+    # Traces: AGENT-MCP-TOOLS
     def test_finish_is_not_offered_to_agent_sessions(self):
         sid = self.store.apply("register", {"name": "child", "kind": "claude"})["id"]
         with self.assertRaisesRegex(ValueError, "ends with its conversation"):
@@ -203,6 +215,7 @@ class McpTests(unittest.TestCase):
             self.assertEqual("finish" in names, offered, env)
             self.assertIn("checkpoint", names)
 
+    # Traces: AGENT-MCP-HOST-ROUTING
     def test_a_host_server_routes_each_call_by_its_conversation_metadata(self):
         sessions = mcp.Sessions(self.client, "x", env={"ARBITER_HOST": "opencode"})
         self.assertTrue(sessions.agent)
@@ -219,6 +232,7 @@ class McpTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "does not name its conversation"):
                 sessions.of(bad)
 
+    # Traces: AGENT-MCP-RETRY
     def test_reserve_and_checkpoint_survive_a_retry_after_a_timeout(self):
         sid = self.store.apply("register", {"name": "x"})["id"]
         first = self.store.apply("reserve", {"session": sid, "cpu": 1, "exclusive": ["gpu"]})
@@ -240,6 +254,7 @@ def shell(command, tool="Bash"):
 
 
 class PromptTests(unittest.TestCase):
+    # Traces: ANSWERS-NORMALIZE
     def test_tool_requests_from_every_vendor_share_one_vocabulary(self):
         cases = [
             ("hook/PermissionRequest", shell("git status"), "shell"),
@@ -259,6 +274,7 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(approvals.prompt("opencode/permission", {"action": "shell", "resources": ["a", "b"]})["subject"]["commands"], ["a", "b"])
         self.assertEqual(approvals.prompt("claude/can_use_tool", {"tool_name": "mcp__github__create_issue"})["subject"]["server"], "github")
 
+    # Traces: ANSWERS-FORMS
     def test_questions_become_forms_and_anything_unclear_stays_external(self):
         ask = {"tool_name": "AskUserQuestion", "tool_input": {"questions": [
             {"question": "Which framework?", "header": "Framework", "options": [{"label": "React"}, {"label": "Vue"}], "multiSelect": False}]}}
@@ -289,6 +305,7 @@ class PromptTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 approvals.response({"method": method, "params": params}, {"decision": "allow"})
 
+    # Traces: ANSWERS-WIRE
     def test_one_normalized_answer_becomes_each_vendors_wire_response(self):
         respond = lambda method, params, **answer: approvals.response({"method": method, "params": params}, answer)  # noqa: E731
         self.assertEqual(respond("item/commandExecution/requestApproval", {}, decision="allow"), {"decision": "accept"})
@@ -343,6 +360,7 @@ class PolicyTests(unittest.TestCase):
         found = answers.decide(rules, session or {"kind": "claude", "provider": "claude", "cwd": "/p"}, "attached", shown)
         return found and (found[0]["name"], found[1] and found[1]["decision"])
 
+    # Traces: ANSWERS-CONFIG-VALIDATION
     def test_configuration_is_validated(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.toml"
@@ -356,6 +374,7 @@ class PolicyTests(unittest.TestCase):
                 with self.assertRaises(Exception, msg=bad):
                     load(path)
 
+    # Traces: ANSWERS-RULES
     def test_an_allow_needs_every_command_to_match_and_a_restriction_needs_one(self):
         ask = lambda command: self.decide("hook/PermissionRequest", shell(command))  # noqa: E731
         self.assertEqual(ask("git status"), ("git reads", "allow"))
@@ -371,6 +390,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(self.decide("opencode/permission", {"action": "shell", "resources": ["git status", "git log -3"]}), ("git reads", "allow"))
         self.assertIsNone(self.decide("opencode/permission", {"action": "shell", "resources": ["git status", "curl x"]}))
 
+    # Traces: ANSWERS-RULES
     def test_rules_match_paths_kinds_vendors_and_directories(self):
         edit = lambda path: self.decide("claude/can_use_tool", {"tool_name": "Edit", "input": {"file_path": path}})  # noqa: E731
         self.assertEqual(edit("/p/docs/a.md"), ("docs", "allow"))
@@ -388,6 +408,7 @@ class PolicyTests(unittest.TestCase):
         self.assertIsNone(answers.decide(scoped, ok, "managed", approvals.prompt("hook/PermissionRequest", shell("make"))))
         self.assertIsNone(self.decide("mcpServer/elicitation/request", {"mode": "url", "url": "https://x"}, rules=[{"name": "all", "kind": "permission", "effect": "allow"}]))
 
+    # Traces: ANSWERS-JUDGE
     def test_the_judge_reply_is_validated_and_anything_else_defers(self):
         confirm = approvals.prompt("hook/PermissionRequest", shell("make test"))
         self.assertEqual(answers.parse_judgement('{"decision":"allow","reason":"Runs tests"}', confirm), ({"decision": "allow"}, "Runs tests"))
@@ -424,6 +445,7 @@ class RequestTests(unittest.TestCase):
         request = {"method": "hook/PermissionRequest", "params": shell(command), "key": "k1", **extra}
         return store.apply("hook", {"session": self.session, "request": request, "attention": {"kind": "permission", "key": "k1", "detail": command}})
 
+    # Traces: ANSWERS-DEFAULT-RULES
     def test_default_shell_approvals_use_exact_commands_across_providers(self):
         store = make_store(self)
         sid = store.apply("register", {"name": "agent"})["id"]
@@ -446,6 +468,7 @@ class RequestTests(unittest.TestCase):
         a = store.apply("approval_request", {"session": sid, "method": "hook/PermissionRequest", "params": shell("git status")})
         self.assertEqual(a["state"], "pending")
 
+    # Traces: ANSWERS-SHARED-COMMANDS
     def test_operator_shared_commands_can_be_added_and_revoked_across_providers(self):
         store = self.store("rules")
         data = {"settings": {"mode": "rules"}, "expected_commands": [], "shared_commands": ["make check", "make deploy"]}
@@ -461,6 +484,7 @@ class RequestTests(unittest.TestCase):
         store.apply("save_answers", {**data, "expected_commands": data["shared_commands"], "shared_commands": []})
         self.assertEqual(store.apply("approval_request", request)["state"], "pending")
 
+    # Traces: AGENT-START-FROM-BOARD
     def test_start_agent_is_operator_only_and_retries_one_launch(self):
         store = make_store(self)
         with tempfile.TemporaryDirectory() as cwd:
@@ -475,6 +499,7 @@ class RequestTests(unittest.TestCase):
             self.assertEqual(ticket["prompt"], data["prompt"])
             self.assertIsNone(store.apply("dispatch", {"session": result["id"], "pid": 100}))
 
+    # Traces: COORD-COMPLETION-CHECK
     def test_completion_check_once_per_task_and_only_when_ready(self):
         store = self.store()
         hook = lambda **kw: store.apply("hook", {"session": self.session, **kw})
@@ -491,6 +516,7 @@ class RequestTests(unittest.TestCase):
         store.apply("control", {"session": self.session, "action": "resume"})
         self.assertIn("follow_up", hook(turn_completed=True))
 
+    # Traces: ANSWERS-MODES
     def test_manual_leaves_the_prompt_to_the_session_and_marks_attention(self):
         store = self.store()
         out = self.hook(store, "git status")
@@ -499,6 +525,7 @@ class RequestTests(unittest.TestCase):
         self.assertFalse(state["approvals"])
         self.assertEqual(state["sessions"][self.session]["attention"][0]["kind"], "permission")
 
+    # Traces: ANSWERS-MODES
     def test_rules_answer_at_once_and_record_why(self):
         store = self.store("rules")
         out = self.hook(store, "git status")["request"]
@@ -513,6 +540,7 @@ class RequestTests(unittest.TestCase):
         kinds = [e["kind"] for e in store.events() if e["kind"].startswith("approval.auto")]
         self.assertEqual(kinds, ["approval.auto_approved", "approval.auto_denied"])
 
+    # Traces: ANSWERS-HOOK-HOLD
     def test_board_answering_holds_the_hook_and_hands_back_when_nobody_answers(self):
         store = self.store(board=True, approval_wait_s=120)
         out = self.hook(store, "make deploy")["request"]
@@ -532,6 +560,7 @@ class RequestTests(unittest.TestCase):
         store.apply("tick", {})
         self.assertEqual(store.snapshot()["approvals"][dead]["state"], "expired")
 
+    # Traces: ANSWERS-SESSION-OVERRIDE
     def test_one_session_can_be_sent_to_the_board_or_given_its_own_mode(self):
         store = self.store()
         self.assertEqual(self.hook(store, "make deploy")["request"], {})
@@ -548,6 +577,7 @@ class RequestTests(unittest.TestCase):
             store.apply("save_answers", {"settings": {"rule": []}})
         self.assertFalse(store.apply("save_answers", {"settings": None})["overridden"])
 
+    # Traces: ANSWERS-CONCURRENT-PLUGIN
     def test_a_concurrent_plugin_always_raises_the_approval_and_can_withdraw_it(self):
         store = self.store()
         session = store.apply("attach", {"provider": "opencode", "external_id": SES, "cwd": "/p"})["id"]
@@ -561,6 +591,7 @@ class RequestTests(unittest.TestCase):
         store.apply("approval_answer", {"session": session, "approval": again["approval"], "answer": {"decision": "allow"}})
         self.assertEqual(store.snapshot()["approvals"][again["approval"]]["response"], {"decision": "once"})
 
+    # Traces: ANSWERS-JUDGE
     def test_the_judge_answers_inside_its_budget_and_defers_otherwise(self):
         store = self.store("judge", judge_timeout_s=20)
         stopping = threading.Event()
@@ -600,6 +631,7 @@ class RequestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no longer waiting"):
             store.apply("judge_decision", {"approval": late, "answer": {"decision": "allow"}, "reason": "Too late"})
 
+    # Traces: ANSWERS-MANAGED
     def test_managed_approvals_carry_the_prompt_and_take_a_normalized_answer(self):
         store = self.store("rules")
         child = store.apply("register", {"name": "child", "kind": "codex", "capabilities": bindings.capabilities("codex")})["id"]
@@ -622,6 +654,7 @@ class HookAnswerTests(unittest.TestCase):
         with patch("arbiter.system.agent_pid", return_value=100):
             return Hook(provider, payload, FakeClient(store), env={} if env is None else env).run()
 
+    # Traces: ANSWERS-VENDOR-SHAPES
     def test_each_vendor_hook_prints_its_own_decision_shape(self):
         store = make_store(self, answers={"mode": "rules", "rule": RULES})
         for provider in ("claude", "codex"):
@@ -636,12 +669,14 @@ class HookAnswerTests(unittest.TestCase):
                                         requested_schema={"type": "object", "properties": {"k": {"type": "string"}}}))
         self.assertEqual(store.snapshot()["sessions"][store.apply("attach", {"provider": "claude", "external_id": UUID, "cwd": "/p"})["id"]]["attention"][-1]["kind"], "input")
 
+    # Traces: ANSWERS-MANAGED
     def test_a_managed_child_leaves_prompts_to_its_supervisor(self):
         store = make_store(self, answers={"mode": "rules", "rule": RULES})
         sid = store.apply("register", {"name": "child", "kind": "claude"})["id"]
         self.assertIsNone(self.run_hook(store, "PermissionRequest", env={"ARBITER_SESSION": sid}, **shell("git status")))
         self.assertFalse(store.snapshot()["approvals"])
 
+    # Traces: ANSWERS-HOOK-HOLD
     def test_a_held_prompt_is_answered_from_the_board_or_handed_back(self):
         store = make_store(self, answers={"board": True, "approval_wait_s": 30})
 
@@ -667,6 +702,7 @@ class HookAnswerTests(unittest.TestCase):
         self.assertEqual([a["state"] for a in state["approvals"].values()], ["answered", "expired"])
         self.assertTrue(next(iter(state["sessions"].values()))["attention"])
 
+    # Traces: ANSWERS-NO-SELF-ANSWER, GUARD-NO-SELF-ANSWER
     def test_an_agents_own_shell_cannot_answer_approvals(self):
         self.assertTrue(guard.answers_approval("arbiter approve a_123"))
         self.assertTrue(guard.answers_approval("cd /tmp && arbiter answer a_1 '{}'"))

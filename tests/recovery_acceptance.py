@@ -244,6 +244,7 @@ class Acceptance(unittest.TestCase):
             return request(prefix + "/execute/sync", {"script": js, "args": args})
         return script
 
+    # Traces: RECOVERY-ACCEPTANCE, AGENT-START-FROM-BOARD
     def test_board_starts_and_prods_a_new_managed_session(self):
         script = self.board()
         until(lambda: script("return [...document.querySelectorAll('button')].some(b => b.textContent === 'New session')"))
@@ -300,6 +301,7 @@ class Acceptance(unittest.TestCase):
         until(lambda: "Report your result" in out.read_text())
         self.assertEqual(sum(e["kind"] == "session.completion_prompted" for e in self.client.request("/api/events")), 1)
 
+    # Traces: RECOVERY-ACCEPTANCE, RECOVERY-RERUN
     def test_documented_example_and_unix_restart(self):
         self.stop()
         socket_path = str(self.dir / "control.sock")
@@ -330,6 +332,7 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(attempt["checkpoint"], "2.done")
         self.assertEqual((Path(attempt["cwd"]) / "2.out").read_text(), "output for shard 2\n")
 
+    # Traces: RECOVERY-ACCEPTANCE
     def test_commit_and_launch_boundaries(self):
         fixture = self.dir / "boundary.py"
         fixture.write_text("from pathlib import Path\nimport sys,time\np=Path('calls')\n"
@@ -363,6 +366,7 @@ class Acceptance(unittest.TestCase):
         self.assertEqual((self.dir / "calls").read_text().splitlines(), ["started"] * 2)
         self.assertEqual(len([s for s in self.sessions().values() if s.get("original") == sid]), 1)
 
+    # Traces: RECOVERY-ACCEPTANCE, RECOVERY-OUTCOMES
     def test_outcomes_and_cooperative_handoff(self):
         # Supply a matched kernel journal fixture for a real SIGKILL, without exhausting host memory.
         journal = self.dir / "journalctl"
@@ -405,6 +409,7 @@ print(f'Out of memory: Killed process {pid} (fixture)')
         session = self.named("handoff")
         self.assertEqual((session["yield_count"], session["retries_used"]), (1, 0))
 
+    # Traces: RECOVERY-ACCEPTANCE, RECOVERY-RESUME-CONVERSATION
     def test_migrated_conversations(self):
         self.assertFalse(self.client.snapshot()["settings"]["provider"])
         self.assertIn("No launch record", self.sessions()["job"]["recovery_reason"])
@@ -421,6 +426,7 @@ print(f'Out of memory: Killed process {pid} (fixture)')
         with self.assertRaisesRegex(RuntimeError, "transcript"):
             self.client.action("recover", session=sid)
 
+    # Traces: RECOVERY-ACCEPTANCE
     def test_live_recovery(self):
         self.assertFalse(self.client.snapshot()["settings"]["provider"])
         failed = self.cli("run", "--name", "repeatable", "--auto-retry", "--", "sh", "-c", "echo run >> retries; exit 3")

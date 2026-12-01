@@ -28,6 +28,7 @@ class GaiaTests(unittest.TestCase):
     def agent(self):
         return gaia.Gaia(self.args, {"ARBITER_TOKEN": "private"}, None)
 
+    # Traces: AGENT-GAIA
     def test_native_launch_and_approval_wire(self):
         agent = self.agent()
         path = gaia.history_path(agent.thread)
@@ -47,6 +48,7 @@ class GaiaTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "confirm_id"):
             agent.handle({"type": "needs_confirmation"}, Mock(), approval)
 
+    # Traces: AGENT-GAIA
     def test_resume_uses_sqlite_and_rejects_missing_or_invalid_ids(self):
         for guid in ["../outside", "", "deadbeef"]:
             self.args.resume = guid
@@ -67,6 +69,7 @@ class GaiaTests(unittest.TestCase):
         path.with_suffix(".jsonl").touch()
         self.assertFalse(transcripts.can_resume("gaia", agent.thread))
 
+    # Traces: AGENT-GAIA
     def test_legacy_display_log_queue_and_error(self):
         self.help.return_value.stdout = "--history-file"
         agent = self.agent()

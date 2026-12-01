@@ -13,11 +13,13 @@ def report_request():
 
 
 class ApprovalTests(unittest.TestCase):
+    # Traces: ANSWERS-WIRE
     def test_observed_report_confirmation_uses_elicitation_response(self):
         self.assertEqual(confirmation_response(report_request(), True), {"action": "accept", "content": {}})
         self.assertEqual(confirmation_response(report_request(), False), {"action": "decline", "content": None})
         self.assertNotIn("_meta", confirmation_response(report_request(), True))
 
+    # Traces: ANSWERS-FORMS
     def test_form_with_input_is_not_silently_approved(self):
         request = report_request()
         request["params"]["requestedSchema"] = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
@@ -25,10 +27,12 @@ class ApprovalTests(unittest.TestCase):
             confirmation_response(request, True)
         self.assertEqual(confirmation_response(request, False)["action"], "decline")
 
+    # Traces: ANSWERS-FORMS
     def test_unknown_request_does_not_get_guessed_response(self):
         with self.assertRaises(ValueError):
             confirmation_response({"method": "unknown"}, True)
 
+    # Traces: ANSWERS-WIRE
     def test_the_board_carries_no_vendor_shapes_and_the_daemon_builds_each_response(self):
         bundle = (Path(__file__).resolve().parents[1] / "arbiter/static/app.js").read_text(encoding="utf-8")
         for shape in ("requestApproval", "can_use_tool", "needs_confirmation", "updatedInput", "hookSpecificOutput", "optionId"):

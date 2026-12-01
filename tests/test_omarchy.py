@@ -19,6 +19,7 @@ LINK = "http://127.0.0.1:7483/?k=one-time"
 
 
 class PluginTests(unittest.TestCase):
+    # Traces: INSTALL-OMARCHY-ICON
     def test_the_manifest_names_a_bar_widget_that_ships_with_its_files(self):
         manifest = json.loads((SOURCE / "manifest.json").read_text())
         self.assertEqual((manifest["id"], manifest["kinds"]), (omarchy.PLUGIN_ID, ["bar-widget"]))
@@ -30,6 +31,7 @@ class PluginTests(unittest.TestCase):
         self.assertIn('text: "\\uf24e"', widget)  # a pair of scales in the bar's icon font
         self.assertIn('Qt.resolvedUrl("open-board")', widget)
 
+    # Traces: INSTALL-OMARCHY-ICON
     def test_install_copies_the_plugin_and_an_upgrade_is_not_a_first_install(self):
         with tempfile.TemporaryDirectory() as directory:
             target, fresh = omarchy.install_plugin(directory)
@@ -47,6 +49,7 @@ class PluginTests(unittest.TestCase):
             self.assertEqual(calls, [["omarchy-shell", "shell", "setPluginEnabled", omarchy.PLUGIN_ID, "false"]])
             self.assertFalse(target.exists())
 
+    # Traces: INSTALL-OMARCHY-ICON
     def test_a_directory_arbiter_did_not_write_is_left_alone(self):
         with tempfile.TemporaryDirectory() as directory:
             foreign = Path(directory) / omarchy.PLUGIN_ID
@@ -58,6 +61,7 @@ class PluginTests(unittest.TestCase):
             self.assertIsNone(omarchy.remove_plugin(directory, run=lambda argv, **_: calls.append(argv)))
             self.assertEqual((calls, (foreign / "manifest.json").read_text()), ([], "{}\n"))
 
+    # Traces: INSTALL-OMARCHY-ICON
     def test_placing_asks_the_shell_to_rescan_and_then_puts_the_icon_beside_the_agents(self):
         calls = []
 
@@ -76,6 +80,7 @@ class PluginTests(unittest.TestCase):
 
         self.assertFalse(omarchy.place(missing))
 
+    # Traces: BOARD-LAUNCH-LINK
     def test_open_can_print_the_link_without_a_browser(self):
         from arbiter.cli import main
 
@@ -115,15 +120,18 @@ class OpenBoardTests(unittest.TestCase):
             record = {p.name: p.read_text().splitlines() for p in root.iterdir() if p.is_file() and p.name != "clients.json"}
             return done.returncode, record
 
+    # Traces: BOARD-OMARCHY-CLICK
     def test_a_click_opens_the_board_as_a_web_app_with_a_fresh_link(self):
         self.assertEqual(self.click(self.OTHERS), (0, {"arbiter": ["open --no-browser"], "launch": [LINK]}))
 
+    # Traces: BOARD-OMARCHY-CLICK
     def test_a_click_focuses_the_board_when_its_window_is_open(self):
         focus = 'dispatch hl.dsp.focus({ window = "address:%s" })'
         self.assertEqual(self.click([*self.OTHERS, self.BOARD]), (0, {"hyprctl": [focus % "0xb0a4d"]}))
         signed_out = {**self.BOARD, "address": "0x51", "title": "Sign in to Arbiter"}
         self.assertEqual(self.click([signed_out]), (0, {"hyprctl": [focus % "0x51"]}))
 
+    # Traces: BOARD-OMARCHY-CLICK
     def test_a_click_says_so_when_the_daemon_is_down(self):
         code, record = self.click([], arbiter="exit 1")
         self.assertEqual((code, record), (1, {"arbiter": ["open --no-browser"], "notify": ["Arbiter is not running"]}))

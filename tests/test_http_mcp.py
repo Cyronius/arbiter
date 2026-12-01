@@ -66,6 +66,7 @@ class HTTPMCPTests(unittest.TestCase):
     def session(self,name='worker'):
         return self.client.action('register',name=name)['id']
 
+    # Traces: AGENT-CONTEXT-USAGE
     def test_context_reading_reaches_board_and_cli_for_active_session(self):
         from arbiter.server import refresh_context
         from arbiter.workers import status_text
@@ -84,6 +85,7 @@ class HTTPMCPTests(unittest.TestCase):
         self.client.action("finish", session=sid, safe=True)
         self.assertNotIn("context_usage", self.client.snapshot()["sessions"][sid])
 
+    # Traces: SCHED-PROMOTE, BOARD-STATUS-CLI, BOARD-SESSION-TOKEN
     def test_operator_moves_waiters_to_the_front(self):
         from contextlib import redirect_stdout
         from arbiter.cli import main
@@ -120,6 +122,7 @@ class HTTPMCPTests(unittest.TestCase):
         self.assertEqual(reservations[first]["queue_position"], 1)
         self.assertEqual(reservations[urgent]["queue_position"], 2)
 
+    # Traces: BOARD-SINGLE-DAEMON
     def test_second_serve_prints_the_daemons_recorded_address(self):
         from contextlib import redirect_stdout
         from arbiter.cli import main
@@ -136,6 +139,7 @@ class HTTPMCPTests(unittest.TestCase):
                 self.assertIn(url, output.getvalue())
                 self.assertNotIn("private-test-token", output.getvalue())
 
+    # Traces: OPERATOR-BOARD-SETTINGS
     def test_operator_settings_are_scoped_durable_and_can_follow_config_again(self):
         original = self.client.snapshot()["settings"]
         fields = {k: original[k] for k in ("provider", "model", "approve_inbox", "manage_resources", "preferred_phase_minutes")}
@@ -154,6 +158,7 @@ class HTTPMCPTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(RuntimeError):
                 self.client.action("save_settings", expected=saved, settings={**fields, **bad})
         self.assertEqual(self.client.action("save_settings", expected=saved, settings=None), original)
+    # Traces: AGENT-CODEX
     def test_board_decision_reaches_waiting_codex_command(self):
         from contextlib import redirect_stderr
         from arbiter.adapters import run_agent
@@ -203,16 +208,19 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         self.assertIn(f"Sent response for {aid} to codex.", terminal.getvalue())
         self.assertIn(f"Codex command for {aid}: completed (exit 0).", terminal.getvalue())
 
+    # Traces: BOARD-LOOPBACK-ORIGIN
     def test_http_auth_and_host_origin_validation(self):
         self.assertEqual(self.client.exchange('/api/state',token=None)[0],401)
         self.assertEqual(self.client.exchange('/api/state',headers={'Host':'evil.example'})[0],403)
         body={'action':'register','data':{'name':'bad'}}
         self.assertEqual(self.client.exchange('/api/action',body,headers={'Origin':'https://evil.example'})[0],403)
         self.assertEqual(self.client.exchange('/api/action',body,headers={'Origin':'http://127.0.0.1:7483'})[0],200)
+    # Traces: BOARD-ERRORS, BOARD-PRINCIPALS, BOARD-EVENTS
     def test_http_errors_and_internal_actions(self):
         self.assertEqual(self.client.exchange('/api/events?after=oops')[0],400)
         self.assertEqual(self.client.exchange('/api/action',{'action':'tick','data':{}})[0],400)
         self.assertEqual(self.client.exchange('/missing')[0],404)
+    # Traces: BOARD-LAUNCH-LINK
     def test_board_requires_single_use_launch_secret_for_cookie(self):
         self.assertEqual(self.client.exchange('/',token=None)[0],401)
         self.assertEqual(self.client.exchange('/?k=guess',token=None)[0],401)
@@ -231,10 +239,12 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         self.assertEqual(code,200)
         self.assertNotIn(b'Set-Cookie',head)
         self.assertEqual(self.client.exchange('/app.js',token=None)[0],200)
+    # Traces: BOARD-LAUNCH-LINK
     def test_launch_requires_operator_token(self):
         a=self.session()
         token=self.store.state['sessions'][a]['token']
         self.assertEqual(self.client.exchange('/api/launch',{},token=token)[0],403)
+    # Traces: AGENT-TRANSCRIPTS
     def test_conversation_requires_operator_and_uses_registered_metadata(self):
         sid = self.client.action("register", name="editor", kind="codex")["id"]
         token = self.store.state["sessions"][sid]["token"]
@@ -247,6 +257,7 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         with patch("arbiter.server.transcripts.conversation", return_value={"messages": [], "before": None}) as reader:
             self.assertEqual(self.client.request(path + "&before=123"), {"messages": [], "before": None})
         reader.assert_called_once_with("codex", external_id, 123)
+    # Traces: COORD-OPERATOR-MESSAGE
     def test_operator_messages_and_direct_replies(self):
         alice, bob = self.session("alice"), self.session("bob")
         token = self.store.state["sessions"][alice]["token"]
@@ -262,6 +273,7 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         self.assertEqual(self.client.inbox(bob)["messages"], [broadcast])
         reply["action"] = "operator_message"
         self.assertEqual(self.client.exchange("/api/action", reply, token=token)[0], 403)
+    # Traces: BOARD-PAM-SIGN-IN
     @unittest.skipIf(os.name == "nt", "Linux PAM authentication")
     def test_linux_browser_sign_in(self):
         self.server.login_lock = threading.Lock()
@@ -282,6 +294,7 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         self.assertIn(b"Location: /", head)
         self.assertIn(b"arbiter=test-token; HttpOnly; SameSite=Strict", head)
         self.assertEqual(self.client.exchange('/', token=None, headers={'Cookie': 'arbiter=test-token'})[0], 200)
+    # Traces: BOARD-SESSION-TOKEN, ANSWERS-NO-SELF-ANSWER
     def test_session_token_is_scoped_to_its_own_session(self):
         a,b=self.session('a'),self.session('b')
         ta=self.store.state['sessions'][a]['token']
@@ -297,23 +310,27 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         self.assertEqual(self.client.exchange('/api/inbox?session='+b,token=ta)[0],403)
         self.assertEqual(self.client.exchange('/api/events',token=ta)[0],403)
         self.assertEqual(self.client.exchange('/api/state',token=ta)[0],200)
+    # Traces: BOARD-SESSION-TOKEN
     def test_finished_session_token_is_rejected(self):
         a=self.session()
         token=self.store.state['sessions'][a]['token']
         self.client.action('finish',session=a,safe=True)
         self.assertEqual(self.client.exchange('/api/state',token=token)[0],401)
+    # Traces: BOARD-ERRORS
     def test_unexpected_errors_return_json_500_not_a_dropped_connection(self):
         a=self.session()
         with patch.object(self.store,'apply',side_effect=RuntimeError('boom')),patch('sys.stderr',io.StringIO()):
             code,_,raw=self.client.exchange('/api/action',{'action':'report','data':{'session':a,'status':'x'}})
         self.assertEqual(code,500)
         self.assertEqual(json.loads(raw),{'error':'internal error'})
+    # Traces: BOARD-ERRORS
     def test_malformed_fields_are_client_errors(self):
         for data in ({'name':'x','cwd':5},{'name':'x','capabilities':'no'},{'name':'x','capabilities':[1]}):
             self.assertEqual(self.client.exchange('/api/action',{'action':'register','data':data})[0],400)
         a=self.session()
         self.assertEqual(self.client.exchange('/api/action',{'action':'approval_request','data':{'session':a,'method':'m','params':'str'}})[0],400)
         self.assertEqual(self.client.exchange('/api/action',{'action':['x'],'data':{}})[0],400)
+    # Traces: BOARD-STATE-LONG-POLL
     def test_state_long_poll_returns_on_new_event(self):
         a=self.session()
         cursor=self.client.snapshot()['cursor']
@@ -326,8 +343,10 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         start=time.monotonic()
         self.client.snapshot(wait=state['cursor'])
         self.assertGreaterEqual(time.monotonic()-start,.9)
+    # Traces: BOARD-LOOPBACK-ORIGIN
     def test_cookie_auth(self):
         self.assertEqual(self.client.exchange('/api/state',token=None,headers={'Cookie':'arbiter=test-token'})[0],200)
+    # Traces: COORD-CHECKPOINT-WAIT
     def test_mcp_resource_pause_resume_through_http(self):
         a,b=self.session('codex'),self.session('claude')
         ra=execute(self.client,a,'arbiter_reserve',{'cpu':1,'exclusive':['repo']})
@@ -345,6 +364,7 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         self.assertFalse(t.is_alive())
         self.assertEqual(results[0]['state'],'running')
         self.assertEqual(self.client.snapshot()['reservations'][ra['id']]['state'],'granted')
+    # Traces: BOARD-EVENTS
     def test_events_are_paginated_and_resumable(self):
         a=self.session()
         for n in range(205):self.client.action('report',session=a,status=str(n))
@@ -353,6 +373,7 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         second=self.client.request('/api/events?after='+str(first[-1]['id']))
         self.assertEqual(len(second),6)
         self.assertGreater(second[0]['id'],first[-1]['id'])
+    # Traces: COORD-CHECKPOINT-WAIT
     def test_pause_during_blocked_reserve_does_not_deadlock(self):
         a,b=self.session('holder'),self.session('queued')
         held=self.client.action('reserve',session=a,exclusive=['gpu'])
@@ -370,6 +391,7 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         t.join(timeout=3)
         self.assertFalse(t.is_alive())
         self.assertEqual(results[0]['state'],'granted')
+    # Traces: COORD-CHECKPOINT-WAIT
     def test_pause_racing_grant_returns_notice_without_releasing_ownership(self):
         a=self.session()
         action=self.client.action
@@ -382,6 +404,7 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         self.assertTrue(result['pause_requested'])
         self.assertEqual(result['state'],'granted')
         self.assertEqual(self.client.snapshot()['sessions'][a]['state'],'draining')
+    # Traces: BOARD-EVENTS
     def test_sse_reconnect_honors_last_event_id(self):
         a=self.session()
         self.client.action('report',session=a,status='one')
@@ -396,6 +419,7 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         self.assertIn(b'text/event-stream',head)
         self.assertIn(b'id: 3',body)
         self.assertNotIn(b'id: 1\n',body)
+    # Traces: AGENT-MCP-TOOLS
     def test_mcp_stdio_initialization_and_tool_calls(self):
         from arbiter.mcp import run
         a=self.session('external')
@@ -410,11 +434,13 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         self.assertEqual(responses[0]['result']['serverInfo']['name'],'arbiter')
         self.assertTrue(any(t['name']=='checkpoint' for t in responses[1]['result']['tools']))
         self.assertEqual(self.client.snapshot()['sessions'][a]['status'],'MCP smoke report')
+    # Traces: COORD-STATUS-REQUEST
     def test_cli_dispatches_controls_without_argument_collisions(self):
         from arbiter.cli import main
         a=self.session()
         with patch('arbiter.cli.Client',return_value=self.client),patch('sys.argv',['arbiter','update',a]),patch('sys.stdout',io.StringIO()):main()
         self.assertEqual(self.client.inbox(a)['commands'][0]['action'],'status')
+    # Traces: ANSWERS-CLI-APPROVE
     def test_cli_approve_unblocks_observed_mcp_confirmation(self):
         from arbiter.cli import main
         a=self.session()
@@ -426,6 +452,7 @@ send({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         approval=self.client.snapshot()['approvals'][req['id']]
         self.assertEqual(approval['state'],'answered')
         self.assertEqual(approval['response'],{'action':'accept','content':{}})
+    # Traces: COORD-DEMO
     def test_demo_runs_complete_loop_through_http_handlers(self):
         from arbiter.workers import demo
         with patch('arbiter.workers.Client',return_value=self.client),patch('sys.stdout',io.StringIO()) as out:demo(0)

@@ -19,6 +19,7 @@ class TerminalTests(unittest.TestCase):
                          external_id=CONVERSATION, pid=os.getpid())
         self.sid = self.store.apply("register", self.args)["id"]
 
+    # Traces: RECOVERY-ATTACH-TERMINAL
     def test_attaches_only_after_supervisor_reports_ready(self):
         self.assertIsNone(self.store.terminal_action(self.store.session(self.sid)))
         self.store.apply("conversation", dict(session=self.sid, provider="codex", external_id=CONVERSATION,
@@ -29,6 +30,7 @@ class TerminalTests(unittest.TestCase):
         for action in ("terminal_input", "terminal_claim", "open_terminal"):
             self.assertTrue(permitted(self.sid, action, {"session": self.sid}, self.store))
 
+    # Traces: RECOVERY-RESUME-TERMINAL
     def test_terminal_resume_claim_excludes_concurrent_continuation(self):
         self.store.apply("finish", dict(session=self.sid, safe=True))
         claim = dict(session=self.sid, pid=os.getpid())

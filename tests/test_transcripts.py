@@ -30,6 +30,7 @@ class TranscriptTests(unittest.TestCase):
         path.write_text("".join(json.dumps(row) + "\n" for row in rows) + tail)
         return path
 
+    # Traces: AGENT-TRANSCRIPTS
     def test_claude_ignores_tool_blocks_and_metadata(self):
         rows = [
             {"type": "user", "message": {"role": "user", "content": "Question"}},
@@ -44,6 +45,7 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(page, {"messages": [{"role": "user", "text": "Question"},
                                              {"role": "assistant", "text": "Answer"}], "before": None})
 
+    # Traces: AGENT-TRANSCRIPTS
     def test_codex_pagination_does_not_drop_a_row_crossing_the_window(self):
         rows = [codex_row("user" if i % 2 else "assistant", f"Message {i}") for i in range(12)]
         self.write(f"sessions/2026/11/19/rollout-example-{CONVERSATION}.jsonl",
@@ -60,6 +62,7 @@ class TranscriptTests(unittest.TestCase):
         self.assertIsNone(before)
         self.assertEqual([message["text"] for message in loaded], [f"Message {i}" for i in range(12)])
 
+    # Traces: AGENT-TRANSCRIPTS
     def test_navigation_skips_machine_context_but_keeps_real_input(self):
         rows = [codex_row("user", "<environment_context>setup</environment_context>"),
                 codex_row("user", '{"tool":"shell","sandbox_permissions":"default","command":"pwd"}'),
@@ -72,6 +75,7 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual([m["role"] for m in messages], ["activity", "user", "activity", "assistant"])
         self.assertEqual(messages[2], {"role": "activity", "text": "Run command", "detail": "pwd"})
 
+    # Traces: AGENT-TRANSCRIPTS
     def test_claude_mixed_content_preserves_tool_order_and_input(self):
         rows = [{"type": "user", "message": {"role": "user", "content": "<system-reminder>setup</system-reminder>Hi"}},
                 {"type": "assistant", "message": {"role": "assistant", "content": [
@@ -82,6 +86,7 @@ class TranscriptTests(unittest.TestCase):
         messages = conversation("claude", CONVERSATION)["messages"]
         self.assertEqual([m["text"] for m in messages], ["Hi", "Looking", "Read file", "Done"])
 
+    # Traces: AGENT-TRANSCRIPTS
     def test_gaia_native_history_paginates_complete_turns(self):
         import sqlite3
         from contextlib import closing
@@ -99,6 +104,7 @@ class TranscriptTests(unittest.TestCase):
             older = conversation("gaia", "deadbeef", page["before"])
             self.assertEqual(older["messages"][0]["text"], "question 1")
 
+    # Traces: AGENT-TRANSCRIPTS
     def test_path_traversal_and_symlink_are_rejected(self):
         original = self.write("outside.jsonl", [codex_row("assistant", "hidden")])
         project = self.root / "projects" / "project"
@@ -113,6 +119,7 @@ class TranscriptTests(unittest.TestCase):
         self.assertIsNone(conversation("claude", CONVERSATION))
         self.assertIsNone(sample_context("claude", CONVERSATION))
 
+    # Traces: AGENT-CONTEXT-USAGE
     def test_codex_context_uses_latest_request_and_accepts_smaller_counts(self):
         def event(used, window):
             info = {"last_token_usage": {"input_tokens": used, "cached_input_tokens": used, "output_tokens": 30},
@@ -132,6 +139,7 @@ class TranscriptTests(unittest.TestCase):
         path.write_text(json.dumps(codex_row("user", "new conversation")) + "\n")
         self.assertIsNone(sample_context("codex", CONVERSATION, smaller).usage)
 
+    # Traces: AGENT-TRANSCRIPTS
     def test_titles_prefer_a_custom_claude_title_and_follow_codex_thread_names(self):
         rows = [{"type": "ai-title", "aiTitle": "Auto  title"}, {"type": "user", "message": {"role": "user", "content": "Hi"}}]
         path = self.write(f"projects/project/{CONVERSATION}.jsonl", rows)
@@ -144,6 +152,7 @@ class TranscriptTests(unittest.TestCase):
         self.write("session_index.jsonl", [{"id": CONVERSATION, "thread_name": "Old"}, {"id": CONVERSATION, "thread_name": "New name"}])
         self.assertEqual(codex_title(CONVERSATION), "New name")
 
+    # Traces: AGENT-CONTEXT-USAGE
     def test_claude_context_includes_cached_input_and_ignores_synthetic_records(self):
         def assistant(**usage):
             return {"type": "assistant", "message": {"role": "assistant", "usage": usage}}

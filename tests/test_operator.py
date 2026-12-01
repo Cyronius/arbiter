@@ -30,6 +30,7 @@ class OperatorTests(unittest.TestCase):
             "choice": choice, "candidate": choices[choice], "policy": self.policy, "reason": "Routine coordination",
         })
 
+    # Traces: OPERATOR-CANDIDATES
     def test_only_inbox_confirmation_is_eligible_and_stale_decision_is_rejected(self):
         session = self.create_session("session")
         inbox = self.store.apply("approval_request", {
@@ -50,6 +51,7 @@ class OperatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "candidate changed"):
             self.choose(inbox, choices)
 
+    # Traces: OPERATOR-QUEUE
     def test_priority_boost_does_not_override_a_held_lock(self):
         owner = self.create_session("owner")
         waiter = self.create_session("waiter")
@@ -64,6 +66,7 @@ class OperatorTests(unittest.TestCase):
         self.assertEqual(state["reservations"][reservation]["priority"], 10)
         self.assertNotIn(reservation, candidates(self.store.state, self.policy, time.time()))
 
+    # Traces: OPERATOR-MODEL-RUNNER
     def test_custom_model_runner_and_strict_output(self):
         script = ("import os, sys, time;"
                   "assert not any(k.startswith('ARBITER_') for k in os.environ);"
@@ -75,6 +78,7 @@ class OperatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown candidate"):
             parse_decision(json.dumps({"choice": "other", "reason": "Unexpected"}), choices)
 
+    # Traces: OPERATOR-AUTO-APPROVE-INBOX, OPERATOR-PRESETS, SCHED-PRESERVE-INTERACTIVITY
     def test_model_free_settings_and_preset_library(self):
         before = self.store.board_settings()
         fields = {k: v for k, v in before.items() if k not in {"custom_command", "overridden"}}
@@ -104,6 +108,7 @@ class OperatorTests(unittest.TestCase):
         self.assertFalse(reset["auto_approve_inbox"])
         self.assertEqual(reset["presets"], presets)
 
+    # Traces: OPERATOR-MESSAGES
     def test_incoming_messages_trigger_threaded_replies_without_an_echo(self):
         sender, peer = self.create_session("sender"), self.create_session("peer")
         def send(text, **extra):
@@ -129,6 +134,7 @@ class OperatorTests(unittest.TestCase):
         send("Thanks", to="arbiter", reply_to=reply["id"])
         self.assertEqual(self.store.state["operator_events"], {})
 
+    # Traces: OPERATOR-STATUS-REVIEW
     def test_changed_status_is_coalesced_and_revalidated(self):
         self.policy["review_status"] = True
         sid = self.create_session("worker")
@@ -149,6 +155,7 @@ class OperatorTests(unittest.TestCase):
         self.store.apply("finish", {"session": sid, "safe": True})
         self.assertEqual(self.store.state["operator_events"][key]["state"], "finished")
 
+    # Traces: OPERATOR-MESSAGES
     def test_message_can_reopen_a_queue_decision_for_its_sender(self):
         self.policy["reply_messages"] = True
         holder, waiter = self.create_session("holder"), self.create_session("waiter")
@@ -168,6 +175,7 @@ class OperatorTests(unittest.TestCase):
         self.assertTrue(self.store.state["reservations"][rid]["operator_promoted"])
         self.assertEqual(self.store.state["reservations"][rid]["state"], "requested")
 
+    # Traces: OPERATOR-NEW-DEMAND-ONLY
     def test_model_runs_only_for_new_demand_even_after_a_decline_or_error(self):
         session = self.create_session("worker")
         stop = threading.Event()

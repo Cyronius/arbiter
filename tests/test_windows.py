@@ -53,6 +53,7 @@ class WindowsIntegrationTests(unittest.TestCase):
         self.log.seek(0)
         self.fail(f"Timed out waiting for {check.__name__}\n{self.log.read()}")
 
+    # Traces: SCHED-AUDIO
     def test_audio_hold_and_release_need_no_job_object(self):
         self.start("serve", "--port", "0")
 
@@ -72,6 +73,7 @@ class WindowsIntegrationTests(unittest.TestCase):
         self.assertEqual(self.start("release", "audio").wait(timeout=5), 0)
         self.assertEqual(client.snapshot()["reservations"][reservation["id"]]["state"], "released")
 
+    # Traces: DISK-CHECK, SESSION-RESTART, RECOVERY-RERUN, BOARD-LAUNCH-LINK
     def test_board_and_orphaned_work_survive_daemon_restart(self):
         daemon = self.start("serve", "--port", "0")
 

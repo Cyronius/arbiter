@@ -38,6 +38,7 @@ class RecoveryTests(unittest.TestCase):
     def act(self, operation, sid, **extra):
         return self.store.apply(operation, dict(session=sid, **extra))
 
+    # Traces: RECOVERY-PRIVATE-RECORD, RECOVERY-RERUN, RECOVERY-IDEMPOTENT-CLAIM
     def test_transactional_claim_and_private_record(self):
         sid = self.job()
         self.act("finish", sid, safe=True, failed=True, returncode=1)
@@ -54,6 +55,7 @@ class RecoveryTests(unittest.TestCase):
         if os.name != "nt":
             self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
 
+    # Traces: RECOVERY-ADMISSION
     def test_empty_bundle_recovery_obeys_interactivity_and_measurement(self):
         sid = self.job(launch={"argv": ["true"], "bundle": {}})
         self.act("finish", sid, safe=True, failed=True, returncode=1)
@@ -71,6 +73,7 @@ class RecoveryTests(unittest.TestCase):
         self.act("finish", holder, safe=True)
         self.assertEqual(record["state"], "granted")
 
+    # Traces: RECOVERY-HANDOFF
     def test_higher_priority_yielder_hands_off_before_rejoining_queue(self):
         sid = self.store.apply("register", {"name": "yielding", "kind": "job", "yields": True})["id"]
         held = self.act("reserve", sid, exclusive=["fixture"], priority=25)
@@ -81,6 +84,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.store.state["reservations"][held["id"]]["state"], "requested")
         self.assertEqual(self.store.session(sid)["yield_count"], 1)
 
+    # Traces: RECOVERY-ELIGIBILITY
     def test_missing_directory_and_missing_guid_explanations(self):
         sid = self.job()
         self.act("finish", sid, safe=True)
@@ -93,6 +97,7 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "GUID"):
             self.act("recover", sid)
 
+    # Traces: RECOVERY-IDEMPOTENT-CLAIM, RECOVERY-ELIGIBILITY
     def test_crash_before_dispatch_ack_reuses_claim_and_after_track_requires_manual(self):
         source = self.job()
         self.act("finish", source, safe=True, failed=True, returncode=9)
@@ -119,6 +124,7 @@ class RecoveryTests(unittest.TestCase):
             self.act("recover", sid)
         self.assertIn("id", self.act("recover", sid, confirm_unknown=True))
 
+    # Traces: RECOVERY-ADMISSION
     def test_expiry_revalidates_capacity_and_preserves_lineage_on_failure(self):
         sid = self.job()
         rec = self.store.launch_record(self.store.session(sid))
@@ -132,6 +138,7 @@ class RecoveryTests(unittest.TestCase):
                 self.act("auto_recover", sid)
         self.assertEqual(list(self.store.state["sessions"]), [sid])
 
+    # Traces: RECOVERY-AUTO-RETRY
     def test_retry_budget_restores_deadlines_and_never_resets_on_manual_claim(self):
         root = sid = self.job()
         for used, delay in enumerate([30, 120]):
@@ -150,6 +157,7 @@ class RecoveryTests(unittest.TestCase):
         manual = self.act("recover", sid)["id"]
         self.assertEqual(self.store.session(manual)["retries_used"], 2)
 
+    # Traces: RECOVERY-OUTCOMES, RECOVERY-AUTO-RETRY
     def test_cancellation_oom_and_unknown_outcomes(self):
         for fields, outcome in [({"oom": True, "returncode": -9}, "oom"), ({"cancelled": True}, "cancelled"),
                                 ({"uncertain": True}, "unknown"), ({"yielded": True, "returncode": 75}, "yielded")]:
@@ -168,6 +176,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertIsNone(self.act("auto_recover", sid))
         self.assertTrue(self.store.session(sid)["retry_cancelled"])
 
+    # Traces: RECOVERY-LIVENESS-IDENTITY
     def test_pid_reuse_and_boot_change(self):
         for reboot in (False, True):
             sid = self.job()
@@ -181,6 +190,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(self.store.session(sid)["state"], "failed")
             self.probe.pids.add(100)
 
+    # Traces: RECOVERY-EXEC-GATE
     def test_exec_waits_for_ack_and_exits_on_owner_death(self):
         marker = self.directory / "executed"
         ready = self.directory / "gate-pid"

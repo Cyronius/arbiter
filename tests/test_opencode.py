@@ -57,6 +57,7 @@ class AcpTests(unittest.TestCase):
         with patch("sys.stdout"):
             runtime.handle(message, self.reports.append, lambda *a: self.approvals.append(a))
 
+    # Traces: AGENT-OPENCODE-ACP
     def test_handshake_supplies_the_scoped_mcp_server_and_keeps_the_token_out_of_argv(self):
         runtime = self.runtime()
         self.assertEqual(runtime.t.argv, ["opencode", "acp"])
@@ -77,6 +78,7 @@ class AcpTests(unittest.TestCase):
         self.assertIn("coordinated by Arbiter", text)
         self.assertIn(f"OpenCode conversation {SES}", self.reports)
 
+    # Traces: AGENT-OPENCODE-ACP
     def test_one_prompt_at_a_time_queues_later_input_until_the_turn_ends(self):
         runtime = self.runtime()
         self.feed(runtime, {"id": 2, "result": {"sessionId": SES}})
@@ -98,6 +100,7 @@ class AcpTests(unittest.TestCase):
         self.assertNotIn("coordinated by Arbiter", followup)
         self.assertFalse(runtime.done)
 
+    # Traces: AGENT-OPENCODE-ACP
     def test_permission_requests_reach_the_broker_and_lapse_with_the_turn(self):
         runtime = self.runtime()
         self.feed(runtime, {"id": 2, "result": {"sessionId": SES}})
@@ -112,6 +115,7 @@ class AcpTests(unittest.TestCase):
         self.feed(runtime, {"id": 3, "result": {"stopReason": "cancelled"}})
         self.assertEqual(runtime.withdrawn, ["p2"])
 
+    # Traces: AGENT-OPENCODE-ACP
     def test_resume_avoids_replay_and_a_load_ignores_what_it_replays(self):
         runtime = self.runtime(resume=SES)
         self.assertEqual((runtime.t.sent[-1]["method"], runtime.t.sent[-1]["params"]["sessionId"]), ("session/resume", SES))
@@ -124,6 +128,7 @@ class AcpTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "different conversation"):
             self.feed(self.runtime(resume=SES), {"id": 2, "result": {"sessionId": "ses_" + "9" * 26}})
 
+    # Traces: AGENT-OPENCODE-ACP
     def test_a_failed_request_names_what_failed(self):
         runtime = self.runtime()
         with self.assertRaisesRegex(RuntimeError, r"OpenCode session: Authentication required \(auth_required\)"):
@@ -133,6 +138,7 @@ class AcpTests(unittest.TestCase):
 
 
 class InstallTests(unittest.TestCase):
+    # Traces: INSTALL-OPENCODE-PLUGIN
     def test_install_writes_one_directory_and_no_opencode_config(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "opencode.jsonc"
@@ -151,6 +157,7 @@ class InstallTests(unittest.TestCase):
             self.assertFalse(target.exists())
             self.assertEqual(config.read_text(), original)
 
+    # Traces: INSTALL-OPENCODE-FOREIGN
     def test_a_directory_arbiter_did_not_write_is_left_alone(self):
         with tempfile.TemporaryDirectory() as directory:
             foreign = Path(directory) / "plugins" / "arbiter"
@@ -161,6 +168,7 @@ class InstallTests(unittest.TestCase):
             self.assertIsNone(opencode.remove_plugin(directory))
             self.assertEqual((foreign / "index.js").read_text(), "// someone else's plugin\n")
 
+    # Traces: INSTALL-OPENCODE-PLUGIN-SHAPE
     def test_the_plugin_needs_no_build_and_adds_no_permission_rules(self):
         source = (ROOT / "arbiter/opencode_plugin/index.js").read_text()
         self.assertEqual(sorted(p.name for p in (ROOT / "arbiter/opencode_plugin").iterdir()), ["index.js"])
@@ -206,6 +214,7 @@ class TranscriptTests(unittest.TestCase):
         opencode._db = None
         self.addCleanup(setattr, opencode, "_db", None)
 
+    # Traces: AGENT-TRANSCRIPTS
     def test_conversation_page_shows_visible_turns_and_tool_activity(self):
         page = transcripts.conversation("opencode", SES)
         self.assertEqual(page["before"], None)
@@ -215,6 +224,7 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(page["messages"][2]["detail"], "make test")
         self.assertNotIn("private", json.dumps(page))
 
+    # Traces: AGENT-TRANSCRIPTS
     def test_usage_title_resume_and_directory_come_from_the_session_store(self):
         sample = transcripts.sample_context("opencode", SES)
         self.assertEqual((sample.usage, sample.title), ({"input_tokens": 9700}, "Fix the build"))
@@ -226,6 +236,7 @@ class TranscriptTests(unittest.TestCase):
         self.assertIsNone(transcripts.sample_context("opencode", missing))
         self.assertIsNone(transcripts.conversation("opencode", "ses_../../etc"))
 
+    # Traces: AGENT-TRANSCRIPTS
     def test_a_missing_store_reads_as_no_transcript(self):
         self.path.unlink()
         opencode._db = None
@@ -250,6 +261,7 @@ class HostedTests(unittest.TestCase):
         self.store.apply("tick", {})
         return self.store.snapshot()["sessions"][sid]
 
+    # Traces: SESSION-SHARED-HOST
     def test_an_attached_conversation_has_no_owner_process_and_no_terminal_claim(self):
         sid = self.attach()["session"]
         session = self.store.snapshot()["sessions"][sid]
@@ -257,6 +269,7 @@ class HostedTests(unittest.TestCase):
         self.assertNotIn("pid", session)
         self.assertEqual((bindings.mode_of(session), session["terminal_mode"]), ("attached", "Terminal unknown"))
 
+    # Traces: SESSION-SHARED-HOST
     def test_a_silent_host_ends_the_session_only_once_it_holds_nothing(self):
         idle = self.attach()["session"]
         self.assertEqual(self.silence(idle)["state"], "finished")
@@ -273,6 +286,7 @@ class HostedTests(unittest.TestCase):
         self.assertEqual(self.silence(busy)["state"], "finished")
         self.assertEqual(self.attach(existing=True), {"session": None})
 
+    # Traces: SESSION-SHARED-HOST
     def test_deleting_the_conversation_ends_it_and_a_subagent_acts_as_its_parent(self):
         root = self.attach(aliases=[CHILD])["session"]
         self.assertEqual(self.attach(CHILD)["session"], root)
@@ -281,6 +295,7 @@ class HostedTests(unittest.TestCase):
         self.attach(event="end", status="Conversation deleted")
         self.assertEqual(self.store.snapshot()["sessions"][root]["status"], "Conversation deleted")
 
+    # Traces: AGENT-OPENCODE-PLUGIN
     def test_a_shell_named_by_the_plugin_acts_as_that_conversation(self):
         self.assertEqual(identity.provider({"ARBITER_CONVERSATION": f"opencode:{SES}"}), ("opencode", SES))
         for bad in ("opencode:../x", "opencode:", "job:" + SES, "nonsense"):
@@ -346,6 +361,7 @@ class PluginTests(unittest.TestCase):
     def sessions(self):
         return {s["external_id"]: s for s in self.store.snapshot()["sessions"].values() if s.get("provider") == "opencode"}
 
+    # Traces: AGENT-OPENCODE-PLUGIN
     def test_an_attached_conversation_is_guarded_brokered_and_ended(self):
         step = self.drive()
         record = step(do="record")
@@ -446,6 +462,7 @@ class PluginTests(unittest.TestCase):
         self.assertEqual((ended["state"], ended["status"]), ("finished", "Conversation deleted"))
         step(do="stop")
 
+    # Traces: AGENT-OPENCODE-PLUGIN
     def test_attached_forms_reply_and_cancel_on_the_local_server(self):
         requests = queue.Queue()
 
@@ -489,6 +506,7 @@ class PluginTests(unittest.TestCase):
         self.assertTrue(requests.empty())
         step(do="stop")
 
+    # Traces: AGENT-OPENCODE-PLUGIN
     def test_under_a_supervisor_the_plugin_only_guards(self):
         child = self.store.apply("register", {"name": "child", "kind": "opencode", "capabilities": bindings.capabilities("opencode")})
         step = self.drive({"ARBITER_SESSION": child["id"], "ARBITER_URL": self.url, "ARBITER_TOKEN": child["token"]})
@@ -504,6 +522,7 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(self.store.snapshot()["sessions"][child["id"]]["external_id"], SES)
         step(do="stop")
 
+    # Traces: AGENT-OPENCODE-PLUGIN
     def test_without_the_daemon_or_outside_the_tested_range_nothing_is_blocked(self):
         step = self.drive({"FAKE_OPENCODE_VERSION": "3.0.0"})
         allowed = step(do="hook", name="permission.evaluate", event={"sessionID": SES, "action": "shell", "resources": ["git push"], "effect": "allow"})

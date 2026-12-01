@@ -4,6 +4,8 @@ Status: **implemented, with the exceptions in §13**. Target: Arbiter 0.2 / Open
 
 This design document describes the changes to the integration. See the [agent API reference](agent-api.md) for the implemented tool signatures and adapter interfaces.
 
+The canonical requirements are in [`specs/`](../specs/README.md). This document stays as the design record.
+
 Sources: `arbiter/core.py`, `arbiter/adapters.py`, `arbiter/mcp.py`, `arbiter/hook.py`, `arbiter/identity.py`, `arbiter/install.py`, `arbiter/server.py`, `arbiter/client.py`, `arbiter/guard.py`, `arbiter/transcripts.py`, `arbiter/recovery.py`, `docs/protocols.md`. OpenCode: <https://opencode.ai/docs/build/plugins/server>, <https://opencode.ai/docs/permissions>, <https://opencode.ai/docs/mcp-servers>, <https://opencode.ai/docs/cli/acp>, <https://opencode.ai/docs/plugins>, <https://opencode.ai/docs/api> and its OpenAPI document. Hooks: <https://code.claude.com/docs/en/hooks>, <https://learn.chatgpt.com/docs/hooks>.
 
 ---
