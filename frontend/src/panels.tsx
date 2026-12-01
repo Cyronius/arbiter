@@ -90,6 +90,10 @@ function SessionRow({session, name, reservations, conversation, compose, inspect
       {canInspect && <ActionIcon icon="conversation" label={terminal(session) ? 'View conversation' : 'Conversation and messages'} onClick={() => inspect(session)}/>}
       {!terminal(session) && <>
         {!canInspect && <ActionIcon icon="message" label="Send message" onClick={() => compose(session.id)}/>}
+        {conversation && (session.capabilities?.includes('terminal.headless') || session.capabilities?.includes('session.attach')) &&
+          <ActionIcon icon="check" label={session.completion_check ? 'Disable completion check' : 'Check for unfinished work after each task'}
+            aria-pressed={Boolean(session.completion_check)} disabled={busy} onClick={() => run('completion_check',
+              {session: session.id, enabled: !session.completion_check}, session.id)}/>}
         {heldByHook && <ActionIcon icon="board" label={answersHere ? 'Stop answering its prompts on the board' : 'Answer its prompts on the board'}
           aria-pressed={answersHere} disabled={busy} onClick={() => run('session_answers', {session: session.id, board: !answersHere}, session.id)}/>}
         {session.kind !== 'hold' && <>
@@ -105,8 +109,8 @@ function SessionRow({session, name, reservations, conversation, compose, inspect
   </article>;
 }
 
-export function Sessions({state, grouping, onGroupingChange, approvals, composeAll, name, reservations, compose, inspect, run, pending}: {
-  state: BoardState; grouping: Grouping; onGroupingChange: (group: Grouping) => void; approvals: Approval[]; composeAll: () => void; name: Name; reservations: Reservation[];
+export function Sessions({state, grouping, onGroupingChange, approvals, start, composeAll, name, reservations, compose, inspect, run, pending}: {
+  state: BoardState; grouping: Grouping; onGroupingChange: (group: Grouping) => void; approvals: Approval[]; start: () => void; composeAll: () => void; name: Name; reservations: Reservation[];
   compose: (id: string) => void; inspect: (session: Session) => void; run: Run; pending: ReadonlySet<string>;
 }) {
   const [filter, setFilter] = useState('active');
@@ -181,6 +185,7 @@ export function Sessions({state, grouping, onGroupingChange, approvals, composeA
           {groupings.map(group => <option key={group.id} value={group.id}>{group.label}</option>)}
         </select>
       </label>
+      {Boolean(state.managed_providers?.length) && <button className="primary" onClick={start}>New session</button>}
       <ActionIcon icon="broadcast" label="Message all sessions" className="primary message-all" onClick={composeAll}/>
     </div>
   }>

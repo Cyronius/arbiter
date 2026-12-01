@@ -26,8 +26,8 @@ def clip(value, limit=2000):
 
 def command_of(data):
     value = data.get("command", data.get("cmd")) if isinstance(data, dict) else None
-    if isinstance(value, list):
-        return shlex.join(str(v) for v in value)
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return shlex.join(value)
     return value if isinstance(value, str) else None
 
 
@@ -236,7 +236,9 @@ def tool_prompt(name, data, title=None):
 
 def opencode_permission(params):
     action = str(params.get("action") or "")
-    resources = [r for r in params.get("resources", []) if isinstance(r, str)] if isinstance(params.get("resources"), list) else []
+    resources = params.get("resources")
+    if not isinstance(resources, list) or not all(isinstance(r, str) for r in resources):
+        resources = []
     if action == "shell":
         subject = tool_subject("shell", commands=resources)
     elif action in EDIT or action in READ:

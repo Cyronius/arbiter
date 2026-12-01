@@ -38,7 +38,7 @@ class OperatorTests(unittest.TestCase):
         })["id"]
         command = self.store.apply("approval_request", {
             "session": session, "method": "item/commandExecution/requestApproval",
-            "params": {"command": "arbiter status"},
+            "params": {"command": "make build"},
         })["id"]
         choices = candidates(self.store.state, self.policy, time.time())
         self.assertEqual(list(choices), [inbox])

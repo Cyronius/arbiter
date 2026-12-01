@@ -113,7 +113,7 @@ function formResponder(address, password) {
 }
 
 function instructions(name, session, minutes) {
-  const phases = `Plan reservations around ${minutes}-minute phases when you can split the work. Release at a safe checkpoint and queue the next phase separately. Set a different ETA when the work needs it.`
+  const phases = `Plan reservations around ${minutes}-minute phases when you can split the work. Release at a safe checkpoint and queue the next phase separately. Whole-machine measurement windows last at most 10 minutes. Use named resources for longer work.`
   return [
     `Arbiter coordinates shared machine resources between the agent sessions on this machine. This session is ${name} (${session}).`,
     `- ${phases}`,
@@ -174,6 +174,7 @@ export default {
     const pending = new Map() // Arbiter approval -> { sessionID, requestID }
     const asked = new Map() // OpenCode permission or form request -> Arbiter approval
     const recent = [] // shell commands just evaluated, to tell a shell which conversation it belongs to
+    const injected = new Map() // identify prompts sent by this plugin when the prompt hook fires
     const checked = new Map() // root conversation -> when its inbox was last read
 
     const rootOf = (sessionID) => {
@@ -260,7 +261,11 @@ export default {
     await ctx.session.hook("prompt", async (event) => {
       // The user's next prompt carries anything waiting for the session, and settles "needs you" marks.
       try {
-        const text = inboxText((await ask(event.sessionID, { collect: true, settled: true }, BRIEF_MS)).inbox)
+        const root = rootOf(event.sessionID)
+        const internal = injected.get(root)?.delete(event.prompt.text)
+        const text = inboxText((await ask(event.sessionID, {
+          collect: true, settled: true, new_task: root === event.sessionID && !internal,
+        }, BRIEF_MS)).inbox)
         if (text) event.prompt.text += "\n\n" + text
       } catch (error) {
         log("inbox not delivered with this prompt:", error.message)
@@ -271,8 +276,13 @@ export default {
       const root = rootOf(sessionID)
       if (delivery === "steer" && Date.now() - (checked.get(root) ?? 0) < 2_000) return
       checked.set(root, Date.now())
-      const text = inboxText((await ask(root, { collect: true })).inbox)
+      const out = await ask(root, { collect: true, turn_completed: active && root === sessionID && delivery === "queue" })
+      const text = [inboxText(out.inbox), out.follow_up].filter(Boolean).join("\n\n")
       if (!text) return
+      if (!injected.has(root)) injected.set(root, new Set())
+      const prompts = injected.get(root)
+      prompts.add(text)
+      if (prompts.size > 32) prompts.delete(prompts.values().next().value)
       try {
         await ctx.session.prompt({ sessionID: root, text, delivery })
       } catch (error) {
@@ -363,6 +373,7 @@ export default {
           if (!parents.has(data.sessionID) && known.has(data.sessionID)) {
             await ask(data.sessionID, { event: "end", status: event.type === "session.deleted" ? "Conversation deleted" : "Conversation archived" })
             known.delete(data.sessionID)
+            injected.delete(data.sessionID)
           }
           parents.delete(data.sessionID)
           break

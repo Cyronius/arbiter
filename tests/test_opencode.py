@@ -428,6 +428,19 @@ class PluginTests(unittest.TestCase):
             self.assertEqual((delivered["sessionID"], delivered["delivery"]), (SES, delivery))
             self.assertIn(f"Test {delivery}", delivered["text"])
 
+        self.store.apply("report", {"session": session["id"], "status": "Ready", "command": command["id"]})
+        self.store.apply("completion_check", {"session": session["id"], "enabled": True})
+        step(do="event", type="session.execution.succeeded", data={"sessionID": SES})
+        prompts = step(do="record")["prompts"]
+        check = prompts[-1]
+        self.assertIn("authorized work remains", check["text"])
+        step(do="hook", name="session.prompt", event={"sessionID": SES, "prompt": {"text": check["text"]}})
+        step(do="event", type="session.execution.succeeded", data={"sessionID": SES})
+        self.assertEqual(step(do="record")["prompts"], prompts)
+        step(do="hook", name="session.prompt", event={"sessionID": SES, "prompt": {"text": "Next task"}})
+        step(do="event", type="session.execution.succeeded", data={"sessionID": SES})
+        self.assertEqual(step(do="record")["prompts"], [*prompts, check])
+
         step(do="event", type="session.deleted", data={"sessionID": SES})
         ended = self.store.snapshot()["sessions"][session["id"]]
         self.assertEqual((ended["state"], ended["status"]), ("finished", "Conversation deleted"))

@@ -1,4 +1,4 @@
-"""Private entry point for a single already-registered recovery attempt."""
+"""Private entry point for an already-registered agent launch or recovery attempt."""
 import json
 import os
 import sys
@@ -37,12 +37,15 @@ def main():
             workers.ignore_signals()
             client.action("finish", session=sid, safe=True, failed=True, cancelled=True, status="Cancelled before provider launch")
             return
-        if not transcripts.can_resume(ticket["kind"], ticket["guid"]):
+        guid = ticket.get("guid")
+        if guid and not transcripts.can_resume(ticket["kind"], guid):
             client.action("finish", session=sid, safe=True, failed=True, status="Provider transcript unavailable at launch")
             return
-        args = SimpleNamespace(provider=ticket["kind"], cwd=ticket["cwd"], resume=ticket["guid"],
-                               prompt=ticket["prompt"], model=None, once=True)
-        adapters.run_agent(args, client=client, registered={"id": sid, "token": client.token, "external_id": ticket["guid"]})
+        args = SimpleNamespace(provider=ticket["kind"], cwd=ticket["cwd"], resume=guid,
+                               prompt=ticket["prompt"], model=ticket.get("model"), once=bool(guid))
+        from arbiter.cli import load_bindings
+        load_bindings()
+        adapters.run_agent(args, client=client, registered={"id": sid, "token": client.token, "external_id": guid})
 
 
 if __name__ == "__main__":

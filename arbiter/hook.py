@@ -156,10 +156,10 @@ class Hook:
             extra = {} if self.managed else {"resolve": prompt_key(self.data)}
             return respond(self.provider, e, context=inbox_text(self.ask(collect=True, **extra).get("inbox")))
         if e == "UserPromptSubmit":
-            return respond(self.provider, e, context=inbox_text(self.ask(collect=True, settled=True).get("inbox")))
+            return respond(self.provider, e, context=inbox_text(self.ask(collect=True, settled=True, new_task=not self.managed).get("inbox")))
         if e == "Stop":
-            out = self.ask(collect=True, settled=True)
-            text = inbox_text(out.get("inbox"))
+            out = self.ask(collect=True, settled=True, turn_completed=not self.managed and not self.data.get("stop_hook_active"))
+            text = "\n\n".join(filter(None, [inbox_text(out.get("inbox")), out.get("follow_up")]))
             if not text and out.get("state") == "draining" and not self.data.get("stop_hook_active"):
                 text = ("[Arbiter] A pause was requested for this session. If any resource-using commands are still running "
                         "(including background ones), stop them; then run `arbiter checkpoint --safe '<what you finished>'`.")

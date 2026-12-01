@@ -49,6 +49,10 @@ Use **Grouping** in Sessions to switch between the flat list, Roster by provider
 
 Run `arbiter` to see current status and the board URL. Running `arbiter serve` again prints the existing daemon's address.
 
+Choose **Sessions → New session** to launch a managed agent. Select the provider, enter the absolute project directory and task, and optionally specify a model. The session appears immediately and stays available for messages after its first turn. Open **Conversation and messages** on its row to read the transcript and send a follow-up.
+
+Enable **Check for unfinished work** at launch or on a live agent’s row to have Arbiter ask it to review the task when its turn ends. The check runs once per task and directs the agent to continue if authorized work remains. A new user prompt in an attached session or a direct operator message to a managed session arms the next check. The switch can be turned off on the session row. A paused session, a pending approval or a reported blocker suppresses the check.
+
 The Sessions tab and `arbiter status` show the last measured input size for active Codex and Claude sessions with local usage records. Arbiter samples the logs every 15 seconds. The count includes cached input and can drop after compaction. When the provider reports the context window size, Arbiter also shows the percentage used. Scripts can read `sessions[id].context_usage` from `arbiter status --json`.
 
 In **Reservations**, select **Run next** on a waiting request to move it to the front. From the terminal, use `arbiter promote <reservation-id>` with the ID shown in `arbiter status`. The most recent selection goes first as soon as its resources are available. Jobs using independent resources can still run.
@@ -84,21 +88,23 @@ When a session stops to ask its user something, the request goes to Arbiter: a p
 
 | Mode | Arbiter's part |
 |---|---|
-| `manual` | Records and shows the request and answers nothing itself. This is the default. |
-| `rules` | Rules in the configuration file answer what they match. Everything else is manual. |
+| `manual` | Leaves the decision to a person. |
+| `rules` | The default. Shared rules answer matching requests. Everything else is manual. |
 | `judge` | Rules run first. A model judge gets what no rule decides, and what it declines is manual. |
+
+The built-in rules approve exact shell requests for `pwd`, `git status`, `git status --short`, `git status -sb`, `git rev-parse --show-toplevel`, `arbiter status`, `arbiter whoami`, and `arbiter inbox`. They apply to supported shell prompts from Claude, Codex and OpenCode. GAIA confirmations supply a summary, so these rules leave them for a person. A custom `[[answers.rule]]` list replaces the built-in list. In **Settings → Prompts and questions**, enter additional shared shell commands, one per line. They apply in every project when Rules or Judge handles permission prompts. Remove a line and save to revoke it. For a file-based rule, use `exact_command` to match the complete command literally, or `command` for a regular expression.
 
 ```toml
 [answers]
-mode = "manual"        # manual, rules or judge
+mode = "rules"         # manual, rules or judge
 permission = "rules"   # optional, for permission prompts
 question = "manual"    # optional, for questions and elicitations
-board = false          # let a person answer held prompts on the board
+board = true           # route supported terminal prompts to the Approvals tab
 
 [[answers.rule]]
 name = "git reads"
 tool = "shell"                          # shell, edit, read, web, mcp, plan or other
-command = '^git (status|diff|log)\b'
+exact_command = 'git status --short'
 effect = "allow"                        # allow, deny, manual, or answer with values
 
 [[answers.rule]]
@@ -161,6 +167,9 @@ A resource is any name. Holds and runs started inside a Claude Code/Codex sessio
 Play ordinary audio directly. For requested exclusive use, run `arbiter hold audio --eta 5m` from the session, play directly after `HELD`, then run `arbiter release audio`. An agent with Arbiter MCP can use `reserve` with `exclusive: ["audio"]` and then `release`. The reservation coordinates callers that use the same name. An operator can add a `resource.audio.match` rule to make the shell guard recognize specific playback commands.
 
 `--measure` takes the whole machine: it waits until no other reservation is held, keeps everything else waiting (and the guard holds other sessions' commands), waits up to two minutes for the machine to be quiet, runs the command, and prints `CLEAN` or `NOISY: <pid> <name> (up to N% of a core)` — a process outside the run using more than `noise_core_pct` of a core makes it noisy.
+
+Whole-machine exclusivity lasts at most **10 minutes from grant**, including the wait for quiet. Longer measurement ETAs and extensions past that deadline are rejected. At the deadline a measurement-only hold ends, including a PID-backed hold. A running command continues with any named resources, CPU, memory or disk it requested. Its wrapper reports `NOISY` if it overruns. Reserve the GPU or other resources explicitly when a benchmark will still need them after the measurement window. A queued measurement also stops holding back otherwise admissible jobs after ten minutes of waiting. It remains queued for the next time the machine drains.
+
 
 `--preemptible`: when another session waits for the job's resources, Arbiter asks the job to yield, and the wrapper creates the file named by the `ARBITER_YIELD_FILE` environment variable. `--yield-signal` also signals the command to stop. With `--requeue`, a command that then exits 75 hands its resources over and is rerun when it is its turn again. Without `--preemptible`, nothing is ever preempted for exclusive resources.
 

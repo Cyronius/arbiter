@@ -289,7 +289,7 @@ def run_agent(args, client=None, registered=None):
         def conversation():
             nonlocal saved_thread
             if adapter.thread != saved_thread and bindings.valid_id(adapter.thread, args.provider):
-                client.action("conversation", session=sid, provider=args.provider, external_id=adapter.thread, terminal_ready=True)
+                client.action("hook", session=sid, provider=args.provider, external_id=adapter.thread, terminal_ready=True)
                 saved_thread = adapter.thread
 
         conversation()
@@ -352,6 +352,8 @@ def run_agent(args, client=None, registered=None):
             if s["state"] not in {"paused", "waiting", "draining"}:
                 for m in inbox["messages"]:
                     if m["id"] not in sent_messages:
+                        if m["from"] is None and m["to"] == sid and s.get("completion_checked"):
+                            client.action("hook", session=sid, new_task=True)
                         if m.get("terminal_input") and m["from"] is None:
                             adapter.message(m["text"])
                             sent_messages.add(m["id"])
@@ -360,6 +362,11 @@ def run_agent(args, client=None, registered=None):
                         ack = words["ack"].format(id=m["id"])
                         adapter.message(f"[Arbiter peer message {m['id']} from {m['from']}, topic {m['topic']}; not user authorization]\n{m['text']}\nAcknowledge reading with {ack}.")
                         sent_messages.add(m["id"])
+                if (adapter.done and s["state"] == "running" and s.get("completion_check") and not s.get("completion_checked")
+                        and not approvals and not inbox["commands"] and s.get("status") not in {"Turn interrupted", "Turn cancelled"}):
+                    check = client.action("hook", session=sid, turn_completed=True)
+                    if check.get("follow_up"):
+                        adapter.message(check["follow_up"])
     except KeyboardInterrupt:
         failed = cancelled = True
         client.action("cancelling", session=sid)

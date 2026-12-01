@@ -43,7 +43,7 @@ SESSION_ACTIONS = {"heartbeat", "report", "reserve", "release", "checkpoint", "d
                    "message", "ack_message", "approval_request", "approval_cancel", "track", "extend", "requeue", "handoff", "hook", "adopt", "cancelling"}
 # What only the operator token may do: scheduler controls, answers, recovery, settings.
 OPERATOR_ACTIONS = {"register", "attach", "conversation", "control", "approval_answer", "promote", "recover", "cancel_retry",
-                    "terminal_claim", "terminal_input", "operator_message", "save_settings", "save_answers", "session_answers"}
+                    "start_agent", "completion_check", "terminal_claim", "terminal_input", "operator_message", "save_settings", "save_answers", "session_answers"}
 # What a session may do to the job and hold sessions it registered (e.g. `arbiter release gpu`).
 CHILD_ACTIONS = {"finish", "extend", "report"}
 # A host token belongs to one vendor's plugin, which serves many conversations the user started.
@@ -261,8 +261,11 @@ class Handler(BaseHTTPRequestHandler):
                     session["title"] = title
             state["telemetry"] = self.server.telemetry
             state["conversation_viewer"] = who == "operator"
+            if who == "operator":
+                state["managed_providers"] = bindings.managed()
             if who != "operator":
                 # Session clients need scheduler state, not the operator's saved prompts.
+                state["answers"].pop("shared_commands", None)
                 state["settings"].pop("instructions", None)
                 state["settings"].pop("presets", None)
                 state["operator"].pop("instructions", None)

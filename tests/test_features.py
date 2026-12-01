@@ -224,13 +224,13 @@ class SchedulingTests(Base):
             self.apply("finish", bench, safe=True)
             self.assertEqual(self.state(later)["state"], "running")
 
-    def test_overdue_holder_gets_one_handoff_note_and_short_work_can_run(self):
+    def test_overdue_holder_gets_one_handoff_note_and_queued_measure_stops_blocking_other_work(self):
         agent = self.attach()
         owner = self.register(kind="job", parent=agent)
         r = self.apply("reserve", owner, exclusive=["gpu"], eta=60)
         self.apply("reserve", self.register("bench"), measure=True)
         with patch("arbiter.core.time.time", return_value=time.time() + 700):
-            self.assertEqual(self.apply("reserve", self.register(), cpu=1, eta=601)["state"], "requested")
+            self.assertEqual(self.apply("reserve", self.register(), cpu=1, eta=601)["state"], "granted")
             self.assertEqual(self.apply("reserve", self.register(), exclusive=["npu"], eta=600)["state"], "granted")
             self.assertEqual(self.reservation(r["id"])["state"], "granted")
             notes = self.store.inbox(agent)["messages"]
@@ -254,6 +254,36 @@ class SchedulingTests(Base):
         self.assertEqual(self.apply("reserve", a, exclusive=["network"])["state"], "granted")
         self.assertEqual(self.apply("reserve", b, exclusive=["network"])["state"], "granted")
         self.assertEqual(self.apply("reserve", c, exclusive=["network"])["state"], "requested")
+
+    def test_measurement_exclusivity_ends_while_named_resources_stay_held(self):
+        job = self.register(kind="job", pid=100)
+        with self.assertRaisesRegex(ValueError, "10 minutes"):
+            self.apply("reserve", job, measure=True, eta=601)
+        grant = self.apply("reserve", job, measure=True, exclusive=["gpu"])
+        self.assertEqual(grant["measure_until"], grant["granted"] + 600)
+        self.apply("track", job, pgid=555)
+        self.probe.groups.add(555)
+        other, gpu = self.register(), self.register()
+        self.assertEqual(self.apply("reserve", other, exclusive=["npu"])["state"], "requested")
+        self.apply("reserve", gpu, exclusive=["gpu"])
+        with patch("arbiter.core.time.time", return_value=grant["granted"] + 300):
+            with self.assertRaisesRegex(ValueError, "10 minutes"):
+                self.apply("extend", job, eta=301)
+        with patch("arbiter.core.time.time", return_value=grant["measure_until"] + 1):
+            self.store.apply("tick", {})
+            self.assertTrue(self.reservation(grant["id"])["measure_expired"])
+            self.assertEqual(self.state(other)["state"], "running")
+            self.assertEqual(self.state(gpu)["state"], "waiting")
+            self.assertEqual(self.state(job)["state"], "running")
+            self.assertEqual(self.apply("reserve", job, measure=True, exclusive=["gpu"])["id"], grant["id"])
+
+    def test_pid_owned_measure_only_hold_also_expires(self):
+        owner = self.register(kind="hold", pid=100)
+        r = self.apply("reserve", owner, measure=True, eta=60)
+        with patch("arbiter.core.time.time", return_value=r["measure_until"] + 1):
+            self.store.apply("tick", {})
+        self.assertEqual(self.state(owner)["state"], "finished")
+        self.assertEqual(self.reservation(r["id"])["state"], "released")
 
     def test_measure_takes_the_whole_machine(self):
         a, m, b = self.register(), self.register("bench"), self.register()

@@ -123,7 +123,7 @@ def validate_phase_minutes(value) -> None:
 def phase_guidance(minutes: int) -> str:
     return (f"Plan reservations around {minutes}-minute phases when you can split the work. "
             "Release at a safe checkpoint and queue the next phase separately. "
-            "Set a different ETA when the work needs it.")
+            "Whole-machine measurement windows last at most 10 minutes. Use named resources for longer work.")
 
 
 def load(file: Path | None = None) -> dict:

@@ -19,9 +19,17 @@ from .approvals import check_values
 MODES = ("manual", "rules", "judge")
 EFFECTS = ("allow", "deny", "manual", "answer")
 RANK = {"deny": 3, "manual": 2, "allow": 1, "answer": 1}
-MATCHERS = ("vendor", "session", "kind", "tool", "server", "mcp_tool", "cwd", "command", "path")
+MATCHERS = ("vendor", "session", "kind", "tool", "server", "mcp_tool", "cwd", "command", "exact_command", "path")
 RULE_KEYS = {*MATCHERS, "name", "effect", "message", "values"}
-DEFAULTS = {"mode": "manual", "permission": "", "question": "", "board": False, "approval_wait_s": 300, "judge_timeout_s": 60, "rule": []}
+
+
+def exact_rules(commands):
+    return [{"name": command, "tool": "shell", "exact_command": command, "effect": "allow"} for command in commands]
+
+
+ROUTINE_RULES = exact_rules(("pwd", "git status", "git status --short", "git status -sb",
+                             "git rev-parse --show-toplevel", "arbiter status", "arbiter whoami", "arbiter inbox"))
+DEFAULTS = {"mode": "rules", "permission": "", "question": "", "board": False, "approval_wait_s": 300, "judge_timeout_s": 60, "rule": ROUTINE_RULES}
 
 JUDGE = """You are Arbiter's judge. A coding agent's session has stopped to ask its user something, and
 the operator has asked you to answer in their place when it is clearly safe to.
@@ -126,6 +134,11 @@ def matches(rule, session, mode, prompt):
         if cwd != root and not cwd.startswith(root + "/"):
             return False
     every = rule["effect"] in {"allow", "answer"}
+    if "exact_command" in rule:
+        commands = subject.get("commands") or []
+        hits = [command == rule["exact_command"] for command in commands]
+        if subject["tool"] != "shell" or not hits or not (all(hits) if every else any(hits)):
+            return False
     if "command" in rule:
         if subject["tool"] != "shell":
             return False

@@ -193,10 +193,12 @@ def execute_job(args, argv, sid, client, data, rid=None):
     started_at = time.time()
     try:
         while True:
+            measure_until = None
             if rid or needs_bundle(data):
                 if rid is None:
                     rid = client.action("reserve", session=sid, **data)["id"]
-                acquire(client, sid, rid)
+                state = acquire(client, sid, rid)
+                measure_until = state["reservations"][rid].get("measure_until")
             if args.measure:
                 wait_quiet(configuration.load())
             env = dict(os.environ, ARBITER_JOB=sid)
@@ -209,7 +211,7 @@ def execute_job(args, argv, sid, client, data, rid=None):
             # Only the program name goes on the board: arguments often carry secrets.
             client.action("report", session=sid, status=f"Running: {args.label or os.path.basename(argv[0])}",
                           stopping_point="Current command and its children finish")
-            yielded = supervise(client, sid, proc, args, yield_file)
+            yielded = supervise(client, sid, proc, args, yield_file, measure_until)
             stopped = True
             code = proc.returncode
             observed = True
@@ -276,7 +278,7 @@ def execute_job(args, argv, sid, client, data, rid=None):
         sys.exit(exit_code(code))
 
 
-def supervise(client, sid, proc, args, yield_file) -> bool:
+def supervise(client, sid, proc, args, yield_file, measure_until) -> bool:
     """Heartbeat, answer requests and (for --measure) sample noise until the command's group exits."""
     meter = NoiseMeter(proc, configuration.load()["measure"]["noise_core_pct"]) if args.measure else None
     began, last, yielded = time.monotonic(), 0.0, False
@@ -311,6 +313,8 @@ def supervise(client, sid, proc, args, yield_file) -> bool:
     proc.wait()
     if meter:
         clean, verdict = meter.verdict(time.monotonic() - began)
+        if measure_until is not None and time.time() >= measure_until:
+            verdict = "NOISY: the whole-machine measurement window ended"
         print(verdict, file=sys.stderr, flush=True)
         client.action("report", session=sid, status=f"Measured run {verdict}")
     return yielded
@@ -342,6 +346,8 @@ def hold(args):
     r = state["reservations"][r["id"]]
     what = " ".join(r["exclusive"] + (["--measure"] if r.get("measure") else [])) or "resources"
     until = f"while process {args.pid} runs (ETA ~{clock(r['eta'])})" if args.pid else f"until ~{clock(r['eta'])}, stale at {clock(r['stale_at'])}"
+    if r.get("measure_until"):
+        until += f"; whole-machine window ends at {clock(r['measure_until'])}"
     print(f"HELD {what} {until} ({sid})")
 
 
@@ -405,7 +411,7 @@ def release(args):
     if not (args.resources or args.measure or args.all):
         raise ValueError("name resources to release, or --measure or --all")
     def wanted(r):
-        return args.all or (args.measure and r.get("measure")) or bool(set(args.resources) & set(r["exclusive"]))
+        return args.all or (args.measure and (r.get("measure") or r.get("measure_expired"))) or bool(set(args.resources) & set(r["exclusive"]))
     found = mine(base, state, args.force, wanted)
     if not found:
         raise ValueError("you hold none of those" + ("" if args.force else "; --force releases someone else's hold"))
@@ -438,7 +444,7 @@ def extend(args):
             continue
         if not (s["id"] == me or (s.get("parent") == me and s["kind"] in {"hold", "job"})):
             continue
-        if args.resources and not set(args.resources) & set(r["exclusive"]) and not (args.measure and r.get("measure")):
+        if (args.resources or args.measure) and not (set(args.resources) & set(r["exclusive"]) or args.measure and r.get("measure")):
             continue
         result = base.action("extend", session=s["id"], eta=seconds)
         hits += 1

@@ -25,6 +25,9 @@ PRUNE_INTERVAL = 600
 DISK_INTERVAL = 15
 QUEUE_PROTECTION_S = 30
 SHORT_PHASE_S = 600
+MEASURE_LIMIT_S = 600
+COMPLETION_CHECK = ("Review the user’s latest request and your progress. If authorized work remains, take the next "
+                    "step now. If you have finished, the user asked you to stop, or you need a decision, stop here.")
 STALE_CHECK_TIMEOUT_S = 60
 STALE_CHECK_COOLDOWN_S = 300
 OPERATOR_FIELDS = ("provider", "model", "manage_resources", "approve_inbox", "reply_messages", "review_status", "instructions")
@@ -432,9 +435,12 @@ class Store:
             s = self.live(d["session"])
             s["heartbeat"] = now
             self.beats[s["id"]] = time.monotonic()
-            if not s.get("external_id") and d.get("provider") == s["kind"] and s["kind"] in bindings.vendors():
-                if bindings.valid_id(d.get("external_id"), s["kind"]):
-                    self._a_conversation(s, {"provider": s["kind"], "external_id": d["external_id"]}, now)
+            if d.get("provider") == s["kind"] and bindings.valid_id(d.get("external_id"), s["kind"]):
+                ready = d.get("terminal_ready") is True and "terminal.headless" in s["capabilities"]
+                if ready and s.get("external_id") not in (None, d["external_id"]):
+                    raise ValueError("The supervisor returned a different conversation ID")
+                if not s.get("external_id") or ready and not s.get("terminal_ready"):
+                    self._a_conversation(s, {"provider": s["kind"], "external_id": d["external_id"], "terminal_ready": ready}, now)
         elif d.get("existing") and not self.conversation_session(d.get("provider"), d.get("external_id")):
             return {"session": None}  # a host asking after a conversation it attached earlier; it has since ended
         else:
@@ -455,6 +461,14 @@ class Store:
             out["request"] = self.hook_request(s, d, now)
             if out["request"].get("approval"):
                 d = {k: v for k, v in d.items() if k != "attention"}  # the approval marks the session instead
+        if d.get("new_task") and s.pop("completion_checked", None):
+            self.emit("session.completion_rearmed", s["id"])
+        if (d.get("turn_completed") and s.get("completion_check") and not s.get("completion_checked")
+                and s["state"] == "running" and not s.get("attention") and not s.get("report_details", {}).get("blocker")
+                and not any(a["session"] == s["id"] and a["state"] == "pending" for a in self.state["approvals"].values())):
+            s["completion_checked"] = True
+            out["follow_up"] = COMPLETION_CHECK
+            self.emit("session.completion_prompted", s["id"])
         self.hook_attention(s, d, now)
         if d.get("event") == "end":
             if self.workers_alive(s):
@@ -726,7 +740,8 @@ class Store:
             grant = self.state["reservations"].get(reservation)
             if not grant or grant["session"] != s["id"] or grant["state"] != "granted":
                 raise ValueError("The workload needs its granted reservation before execution")
-        s.pop("dispatch_pending", None)
+        if s.pop("dispatch_pending", None) and s.get("launch_request"):
+            self._a_release(s, {"reservation": s["recovery_reservation"]}, now)
         groups = s.setdefault("groups", [])
         if pgid not in groups:
             if len(groups) >= 16:
@@ -815,6 +830,39 @@ class Store:
             raise ValueError("Private launch record unavailable")
         return json.loads(row[0])
 
+    def _g_start_agent(self, d, now):
+        vendor = d.get("provider")
+        if vendor not in bindings.managed():
+            raise ValueError("Select a managed provider")
+        cwd = text(d.get("cwd"), "cwd", 1000)
+        if not os.path.isabs(cwd) or not os.path.isdir(cwd):
+            raise ValueError("Enter an existing absolute working directory")
+        prompt = text(d.get("prompt"), "prompt")
+        model = optional_text(d.get("model"), "model", 250)
+        if model and (model.startswith("-") or not model.isprintable()):
+            raise ValueError("Invalid model identifier")
+        request = str(uuid.UUID(text(d.get("request_id"), "request_id", 36)))
+        existing = next((s for s in self.state["sessions"].values() if s.get("launch_request") == request), None)
+        if existing:
+            return {"id": existing["id"]}
+        s = self._g_register({"name": d.get("name") or f"{bindings.title(vendor)} · {Path(cwd).name}"[:100],
+                              "kind": vendor, "cwd": cwd, "preemptible": True,
+                              "capabilities": bindings.capabilities(vendor)}, now)
+        s.update(dispatch_pending=True, status="Awaiting supervisor", launch_request=request,
+                 completion_check=d.get("completion_check") is True)
+        self.db.execute("INSERT INTO launches VALUES (?, ?)", (s["id"], json.dumps({"prompt": prompt, "model": model})))
+        s["recovery_reservation"] = self._a_reserve(s, {}, now, admission_only=True)["id"]
+        return {"id": s["id"]}
+
+    def _g_completion_check(self, d, now):
+        s = self.live(d.get("session"))
+        if s["kind"] not in bindings.vendors() or type(d.get("enabled")) is not bool:
+            raise ValueError("Choose a live agent and enable or disable its completion check")
+        s["completion_check"] = d["enabled"]
+        s.pop("completion_checked", None)
+        self.emit("session.completion_check", s["id"], enabled=d["enabled"])
+        return {"ok": True}
+
     def claim_recovery(self, s, now, *, automatic, confirm_unknown=False):
         reason = recovery.unavailable(self, s)
         if reason:
@@ -853,6 +901,8 @@ class Store:
         ticket = {"session": s["id"], "kind": s["kind"], "cwd": s["cwd"], "token": s["token"], "reservation": s["recovery_reservation"]}
         if s["kind"] == "job":
             ticket["record"] = self.launch_record(s)
+        elif s.get("launch_request"):
+            ticket.update(self.launch_record(s))
         else:
             previous = self.session(s["predecessor"])
             checkpoint = previous.get("checkpoint") or previous.get("pause_checkpoint") or previous.get("last_report") or "No checkpoint reported."
@@ -920,7 +970,7 @@ class Store:
         if held:
             # A caller whose first request timed out asks again. The same bundle is the same reservation.
             asked = (cpu, mem, exclusive, measure, disk_gb)
-            same = next((r for r in held if (r["cpu"], r["memory_mb"], r["exclusive"], bool(r.get("measure")), r.get("disk_gb", 0)) == asked), None)
+            same = next((r for r in held if (r["cpu"], r["memory_mb"], r["exclusive"], bool(r.get("measure") or r.get("measure_expired")), r.get("disk_gb", 0)) == asked), None)
             if same and not admission_only and not same.get("admission_only"):
                 return same
             raise ValueError("release existing resource bundle before requesting another")
@@ -934,6 +984,9 @@ class Store:
             r["label"] = text(d["label"], "label", 200)
         if measure:
             r["measure"] = True
+            if d.get("eta") is not None and number(d["eta"], "eta", 1, 30 * 86400) > MEASURE_LIMIT_S:
+                raise ValueError("Whole-machine measurements are limited to 10 minutes. Split the benchmark or reserve its named resources.")
+            r["duration_s"] = MEASURE_LIMIT_S
         if disk_gb:
             path = text(d.get("disk_path"), "disk_path", 1000)
             if not Path(path).is_absolute():
@@ -957,6 +1010,8 @@ class Store:
         if not active:
             raise ValueError("session holds no reservation to extend")
         for r in active:
+            if r.get("measure") and now + seconds > (r["granted"] if r["state"] == "granted" else now) + MEASURE_LIMIT_S:
+                raise ValueError("Whole-machine exclusivity ends within 10 minutes of grant. Queue a new measurement phase.")
             self.set_eta(r, seconds, now)
             self.emit("reservation.extended", s["id"], reservation=r["id"], eta=r["eta"])
         return active[0]
@@ -1207,7 +1262,9 @@ class Store:
 
     def answer_settings(self) -> dict:
         """The `[answers]` table with the board's overrides for the modes and board answering."""
-        return {**self.config["answers"], **self.state.get("answer_settings", {})}
+        settings = {**self.config["answers"], **self.state.get("answer_settings", {})}
+        settings["rule"] = settings["rule"] + answers.exact_rules(self.state.get("shared_commands", []))
+        return settings
 
     def board_answers(self, s: dict) -> bool:
         """Whether a person may answer this session's prompts on the board while a hook holds them."""
@@ -1232,6 +1289,9 @@ class Store:
             rule, answer = decided
             if answer is None:
                 return {"manual": answers.rule_name(rule)}
+            if (answer["decision"] == "allow" and approval["method"] == "item/commandExecution/requestApproval"
+                    and any(approval["params"].get(k) for k in ("additionalPermissions", "networkApprovalContext"))):
+                return {}
             try:
                 return {"response": approvals.response(approval, answer), "answer": answer,
                         "auto": {"by": "rule", "rule": answers.rule_name(rule), "decision": answer["decision"]}}
@@ -1260,10 +1320,20 @@ class Store:
         values = d.get("settings")
         if values is None:
             self.state.pop("answer_settings", None)
+            self.state.pop("shared_commands", None)
         else:
             if not isinstance(values, dict) or set(values) - {"mode", "permission", "question", "board"}:
                 raise ValueError("Expected mode, permission, question and board")
             answers.validate({**self.config["answers"], **values})
+            if "shared_commands" in d:
+                commands = d["shared_commands"]
+                if d.get("expected_commands") != self.state.get("shared_commands", []):
+                    raise ValueError("Shared commands changed. Reload the board and review the current list.")
+                if (not isinstance(commands, list) or len(commands) > 100
+                        or any(not isinstance(c, str) or len(c) > 500
+                               or not re.fullmatch(r"[A-Za-z0-9_./-]+(?: [A-Za-z0-9_./:=@,+-]+)*", c) for c in commands)):
+                    raise ValueError("Use up to 100 literal commands with simple space-separated arguments, at most 500 characters each.")
+                self.state["shared_commands"] = list(dict.fromkeys(commands))
             self.state["answer_settings"] = values
         self.emit("settings.changed")
         return self.answer_summary()
@@ -1290,6 +1360,7 @@ class Store:
     def answer_summary(self) -> dict:
         settings = self.answer_settings()
         return {**{key: settings[key] for key in ("mode", "permission", "question", "board", "approval_wait_s", "judge_timeout_s")},
+                "shared_commands": list(self.state.get("shared_commands", [])),
                 "rules": len(settings["rule"]), "judge_available": bool(self.operator_policy()["provider"]) and not self.config.error,
                 "overridden": "answer_settings" in self.state}
 
@@ -1696,9 +1767,21 @@ class Store:
 
     def schedule(self) -> None:
         reservations = list(self.state["reservations"].values())
+        now = time.time()
+        for r in reservations:
+            if r.get("measure_expired") and r["state"] == "requested":
+                r.pop("measure_expired")
+                r["measure"] = True
+            if not r.get("measure") or r["state"] != "granted" or now < r["granted"] + MEASURE_LIMIT_S:
+                continue
+            r.pop("measure")
+            r["measure_expired"] = True
+            self.emit("reservation.measure_expired", r["session"], reservation=r["id"])
+            owner = self.session(r["session"])
+            if owner["kind"] == "hold" and not (r["cpu"] or r["memory_mb"] or r["exclusive"] or r.get("disk_gb")):
+                self.end(owner, now, failed=False, status="Whole-machine measurement window ended")
         held = [r for r in reservations if r["state"] == "granted"]
         used = {"cpu": sum(r["cpu"] for r in held), "memory_mb": sum(r["memory_mb"] for r in held)}
-        now = time.time()
         available = self.available_mb
         queue = self.waiting_queue()
         # Protected head of queue prevents a stream of small jobs starving a large job.
@@ -1723,13 +1806,19 @@ class Store:
                     self.emit("reservation.waiting", s["id"], reservation=r["id"], reason=reason)
                 s["state"] = "waiting"
                 if blocked_on_resources and (r.get("promotion_order") or now - r["created"] >= QUEUE_PROTECTION_S):
-                    protected.append((r, window))
+                    # A queued measurement gets a bounded opportunity to drain the machine.
+                    # If it cannot start, other work may use available capacity again.
+                    if not r.get("measure") or now - r["created"] < MEASURE_LIMIT_S:
+                        protected.append((r, window))
                 blocked.append((r, blockers, window))
                 continue
             r["state"] = "granted"
             r.pop("promotion_order", None)
             r["reason"] = "Within configured capacity; no exclusive resource conflicts"
             r["granted"] = now
+            if r.get("measure"):
+                r["duration_s"] = min(r.get("duration_s", MEASURE_LIMIT_S), MEASURE_LIMIT_S)
+                r["measure_until"] = now + MEASURE_LIMIT_S
             if r.get("duration_s"):
                 self.set_eta(r, r["duration_s"], now)
             was_waiting = s["state"] == "waiting"
@@ -1768,10 +1857,13 @@ class Store:
         stale_blockers = {}
         # Ask yielding jobs (`arbiter run --preemptible`) to hand over what a waiting request needs.
         for r, blockers, window in blocked:
+            measure_wait_expired = r.get("measure") and now - r["created"] >= MEASURE_LIMIT_S
             for h in blockers:
                 owner = self.session(h["session"])
                 if owner["state"] == "stale":
                     stale_blockers.setdefault(owner["id"], (r, h))
+                    continue
+                if measure_wait_expired and owner.get("yields"):
                     continue
                 if (window and h.get("granted", now) > r["created"] and now < h.get("eta", 0)
                         and self.short_phase_fits(h, SHORT_PHASE_S)):
@@ -1819,6 +1911,7 @@ class Store:
                 state["reservations"][r["id"]]["queue_position"] = position
             for s in state["sessions"].values():
                 s.pop("token", None)
+                s.pop("launch_request", None)
                 if s["kind"] in bindings.vendors():
                     caps = s.get("capabilities", [])
                     if "terminal.interactive" in caps:
@@ -1838,6 +1931,7 @@ class Store:
             state["config_error"] = self.config.error
             state.pop("operator_presets", None)
             state.pop("answer_settings", None)
+            state.pop("shared_commands", None)
             state["answers"] = self.answer_summary()
             state.pop("scheduler_settings", None)
             state.pop("operator_settings", None)

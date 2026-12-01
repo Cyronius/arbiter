@@ -414,13 +414,13 @@ What Arbiter does with an approval is an operator setting with three levels. Eac
 
 | Mode | Arbiter's part |
 |---|---|
-| `manual` | Records and shows the request and answers nothing itself. A person answers on the board or in the session's own UI. This is the default |
+| `manual` | Records and shows the request and answers nothing itself. A person answers on the board or in the session's own UI |
 | `rules` | Deterministic rules answer what they match. Everything else is manual |
 | `judge` | Rules run first. What no rule decides goes to a language-model judge. What the judge declines is manual |
 
 ```toml
 [answers]
-mode = "manual"        # default for everything: manual, rules or judge
+mode = "rules"         # default mode for prompts and questions
 permission = "rules"   # optional, for permission prompts
 question = "manual"    # optional, for questions and elicitations
 

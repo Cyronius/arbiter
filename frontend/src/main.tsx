@@ -137,6 +137,47 @@ function Compose({name, recipient, close, refresh}: {name: string; recipient: st
   </Dialog>;
 }
 
+function StartAgent({providers, directories, close, started}: {
+  providers: string[]; directories: string[]; close: () => void; started: (id: string) => void;
+}) {
+  const [requestId] = useState(() => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, '0')).join(''));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const data = new FormData(event.currentTarget);
+    setBusy(true);
+    setError('');
+    try {
+      const result = await action<{id: string}>('start_agent', {provider: data.get('provider'), cwd: data.get('cwd'),
+        model: data.get('model') || null, prompt: data.get('prompt'), request_id: requestId,
+        completion_check: data.has('check')});
+      started(result.id);
+    } catch (error) {
+      setError(errorText(error));
+      setBusy(false);
+    }
+  }
+  return <Dialog title="New session" close={() => {if (!busy) close();}}>
+    <form className="compose" onSubmit={submit}>
+      <label htmlFor="agent-provider">Provider</label>
+      <select id="agent-provider" name="provider" data-initial-focus>{providers.map(p => <option key={p}>{p}</option>)}</select>
+      <label htmlFor="agent-model">Model (optional)</label>
+      <input id="agent-model" name="model" maxLength={250} placeholder="Provider default"/>
+      <label htmlFor="agent-cwd">Working directory</label>
+      <input id="agent-cwd" name="cwd" list="agent-directories" maxLength={1000} required placeholder="Absolute project path"/>
+      <datalist id="agent-directories">{directories.map(path => <option key={path} value={path}/>)}</datalist>
+      <label htmlFor="agent-prompt">Task</label>
+      <textarea id="agent-prompt" name="prompt" required rows={4} maxLength={8000}/>
+      <label><input type="checkbox" name="check"/> Check for unfinished work after the turn</label>
+      {error && <p className="notice" role="alert">{error}</p>}
+      <div className="button-row"><button type="submit" className="primary" disabled={busy}>{busy ? 'Starting…' : 'Start session'}</button></div>
+    </form>
+  </Dialog>;
+}
+
 type ConversationPage = {before: string | number | null; messages: {role: string; text: string; detail?: string; from?: string}[]};
 
 function MessageBody({text}: {text: string}) {
@@ -310,6 +351,7 @@ function App() {
   const [grouping, setGrouping] = useState(groupingFromUrl);
   const [tab, setTab] = useState(tabFromUrl);
   const [compose, setCompose] = useState<string | null>();
+  const [starting, setStarting] = useState(false);
   const [conversation, setConversation] = useState<Session>();
   const [feedback, setFeedback] = useState<{text: string; error: boolean}>();
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
@@ -409,7 +451,7 @@ function App() {
       {feedback && <div className={feedback.error ? 'notice feedback' : 'feedback'} role={feedback.error ? 'alert' : 'status'}>{feedback.text}<button onClick={() => setFeedback(undefined)}>Dismiss</button></div>}
       {state && <BoardTabs selected={tab} onSelect={chooseTab}>{{
         sessions: <Sessions state={state} grouping={grouping} onGroupingChange={chooseGrouping} approvals={approvals}
-          composeAll={() => setCompose(null)} name={name} reservations={reservations} compose={setCompose}
+          start={() => setStarting(true)} composeAll={() => setCompose(null)} name={name} reservations={reservations} compose={setCompose}
           inspect={setConversation} run={run} pending={pending}/>,
         reservations: <Reservations reservations={reservations} name={name} run={run} pending={pending}/>,
         approvals: <Approvals entries={approvals} name={name} run={run} pending={pending}/>,
@@ -421,6 +463,13 @@ function App() {
           <p className="empty">Settings are unavailable on this daemon version.</p>,
       }}</BoardTabs>}
     </main>
+    {starting && state?.managed_providers && <StartAgent providers={state.managed_providers}
+      directories={[...new Set(Object.values(state.sessions).flatMap(s => s.cwd ? [s.cwd] : []))].sort()}
+      close={() => setStarting(false)} started={id => {
+        setStarting(false);
+        setFeedback({text: `Session queued · ${id}`, error: false});
+        refresh.current();
+      }}/>}
     {compose !== undefined && <Compose recipient={compose} name={name(compose ?? undefined)} close={() => setCompose(undefined)} refresh={() => {refresh.current(); setFeedback({text: 'Message sent.', error: false});}}/>}
     {conversation && <Conversation session={state?.sessions[conversation.id] ?? conversation} close={() => setConversation(undefined)} name={name}
       thread={Object.values(state?.messages ?? {}).filter(message => message.to === conversation.id || message.from === conversation.id)

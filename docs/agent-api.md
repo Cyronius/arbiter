@@ -98,6 +98,14 @@ The daemon supports HTTP on loopback and HTTP over a Unix socket on Linux. Use `
 
 The HTTP result is the action's JSON return value. The server returns `{"error":"…"}` for errors, including 400 for invalid data, 401 for missing or rejected credentials, and 403 for an unauthorized action. A direct HTTP `reserve` submits the request and returns a reservation record. A direct HTTP `checkpoint` records the pause and returns `{"ok":true,"state":"paused"}`. Implement the subsequent wait against scheduler state, or use the bundled MCP server, which already does this.
 
+### Starting and following up with agents
+
+An operator can call `start_agent` with `provider` (from `managed_providers` in the operator snapshot), `cwd` (an existing absolute directory), `prompt` and `request_id` (a UUID). The optional fields are `model`, `name` and boolean `completion_check`. The response `{"id":"s_example"}` identifies the registered session. Reuse the request UUID when retrying the same submission. A worker launches the provider after scheduler admission. Inspect the session for its subsequent status and provider conversation ID.
+
+The operator can enable or disable a session’s end-of-turn check with `completion_check` and `{session, enabled}`. Attached adapters send `new_task: true` on a user prompt and `turn_completed: true` at a successful stop through the existing `hook` action. Deliver a returned `follow_up` as a continuation. Send these signals for the root conversation only. Keep the check disarmed for the continuation it produced. Managed sessions use their supervisor for this exchange.
+
+For a CLI or HTTP whole-machine measurement (`measure: true` in a reservation), the maximum ETA is 600 seconds. The granted reservation has an absolute Unix `measure_until` deadline. On expiry an active job keeps its explicitly requested resources and the reservation carries `measure_expired: true`. A queued measurement stops protecting idle capacity after 600 seconds.
+
 ### Attached lifecycle
 
 Use `hook` to combine conversation attachment, liveness, guard checks, inbox delivery, and prompt intake in one request. Pass `provider` and `external_id` for an attached conversation, with `cwd` and a verified owner `pid` when available. A scoped managed hook passes its own `session` and can supply its provider and conversation ID. A PID describes the owning process. Conversation identity belongs to the vendor ID and is independent of PID reuse.

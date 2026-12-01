@@ -424,6 +424,73 @@ class RequestTests(unittest.TestCase):
         request = {"method": "hook/PermissionRequest", "params": shell(command), "key": "k1", **extra}
         return store.apply("hook", {"session": self.session, "request": request, "attention": {"kind": "permission", "key": "k1", "detail": command}})
 
+    def test_default_shell_approvals_use_exact_commands_across_providers(self):
+        store = make_store(self)
+        sid = store.apply("register", {"name": "agent"})["id"]
+        for method, params in [
+            ("claude/can_use_tool", {"tool_name": "Bash", "input": {"command": "git status"}}),
+            ("hook/PermissionRequest", shell("git status")),
+            ("item/commandExecution/requestApproval", {"command": "git status"}),
+            ("opencode/permission", {"action": "shell", "resources": ["git status"]}),
+            ("acp/session/request_permission", {"toolCall": {"kind": "execute", "rawInput": {"command": "git status"}},
+                                               "options": [{"kind": "allow_once", "optionId": "once"}]}),
+        ]:
+            with self.subTest(method=method):
+                a = store.apply("approval_request", {"session": sid, "method": method, "params": params})
+                self.assertEqual((a["state"], a["auto"]["rule"]), ("answered", "git status"))
+        for params in ({"command": "git status && make"}, {"command": "git status >file"},
+                       {"command": "git status", "additionalPermissions": {"network": {"enabled": True}}}):
+            a = store.apply("approval_request", {"session": sid, "method": "item/commandExecution/requestApproval", "params": params})
+            self.assertEqual(a["state"], "pending")
+        store.apply("session_answers", {"session": sid, "mode": "manual"})
+        a = store.apply("approval_request", {"session": sid, "method": "hook/PermissionRequest", "params": shell("git status")})
+        self.assertEqual(a["state"], "pending")
+
+    def test_operator_shared_commands_can_be_added_and_revoked_across_providers(self):
+        store = self.store("rules")
+        data = {"settings": {"mode": "rules"}, "expected_commands": [], "shared_commands": ["make check", "make deploy"]}
+        self.assertEqual(store.apply("save_answers", data)["shared_commands"], data["shared_commands"])
+        self.assertIn("response", self.hook(store, "make check")["request"])
+        other = store.apply("register", {"name": "codex", "kind": "codex"})["id"]
+        request = {"session": other, "method": "item/commandExecution/requestApproval", "params": {"command": "make check"}}
+        self.assertEqual(store.apply("approval_request", request)["state"], "answered")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            store.apply("save_answers", {**data, "shared_commands": []})
+        with self.assertRaisesRegex(ValueError, "literal"):
+            store.apply("save_answers", {**data, "expected_commands": data["shared_commands"], "shared_commands": ["make && pwd"]})
+        store.apply("save_answers", {**data, "expected_commands": data["shared_commands"], "shared_commands": []})
+        self.assertEqual(store.apply("approval_request", request)["state"], "pending")
+
+    def test_start_agent_is_operator_only_and_retries_one_launch(self):
+        store = make_store(self)
+        with tempfile.TemporaryDirectory() as cwd:
+            data = {"provider": "codex", "prompt": "Private initial task", "cwd": cwd, "request_id": UUID}
+            self.assertIsNotNone(server.permitted("s_agent", "start_agent", data, store))
+            self.assertIsNotNone(server.permitted("host:opencode", "start_agent", data, store))
+            result = store.apply("start_agent", data)
+            self.assertEqual(store.apply("start_agent", data), result)
+            self.assertEqual(len(store.snapshot()["sessions"]), 1)
+            self.assertNotIn(data["prompt"], json.dumps(store.snapshot()))
+            ticket = store.apply("dispatch", {"session": result["id"], "pid": 100})
+            self.assertEqual(ticket["prompt"], data["prompt"])
+            self.assertIsNone(store.apply("dispatch", {"session": result["id"], "pid": 100}))
+
+    def test_completion_check_once_per_task_and_only_when_ready(self):
+        store = self.store()
+        hook = lambda **kw: store.apply("hook", {"session": self.session, **kw})
+        self.assertNotIn("follow_up", hook(turn_completed=True))
+        store.apply("completion_check", {"session": self.session, "enabled": True})
+        self.assertIn("follow_up", hook(turn_completed=True))
+        self.assertNotIn("follow_up", hook(turn_completed=True))
+        hook(new_task=True)
+        a = store.apply("approval_request", {"session": self.session, "method": "hook/PermissionRequest", "params": shell("make")})
+        self.assertNotIn("follow_up", hook(turn_completed=True))
+        store.apply("approval_cancel", {"session": self.session, "approval": a["id"]})
+        store.apply("control", {"session": self.session, "action": "pause"})
+        self.assertNotIn("follow_up", hook(turn_completed=True))
+        store.apply("control", {"session": self.session, "action": "resume"})
+        self.assertIn("follow_up", hook(turn_completed=True))
+
     def test_manual_leaves_the_prompt_to_the_session_and_marks_attention(self):
         store = self.store()
         out = self.hook(store, "git status")

@@ -90,15 +90,29 @@ for line in sys.stdin:
             send({"type":"system","subtype":"init","session_id":guid})
             send({"type":"result","subtype":"success"})
     else:
+        if request.get("id") in ("routine", "manual") and "result" in request:
+            Path(request["id"] + ".decision").write_text(request["result"]["decision"])
+            if request["id"] == "manual":
+                send({"method":"turn/completed","params":{"turn":{"status":"completed"}}})
+            continue
         method = request["method"]
         if method == "initialize":
             send({"id":request["id"],"result":{}})
-        elif method == "thread/resume":
-            guid = request["params"]["threadId"]
+        elif method in {"thread/resume", "thread/start"}:
+            guid = request["params"].get("threadId", "11111111-2222-3333-4444-555555555555")
             send({"id":request["id"],"result":{"thread":{"id":guid}}})
         elif method == "turn/start":
-            record(guid, request["params"]["input"][0]["text"])
+            prompt = request["params"]["input"][0]["text"]
+            record(guid, prompt)
             send({"id":request["id"],"result":{"turn":{"id":"t"}}})
+            if prompt == "Check the project":
+                log = Path(os.environ["CODEX_HOME"]) / "sessions/2026/11/30" / f"rollout-test-{guid}.jsonl"
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text(json.dumps({"type":"response_item","payload":{"type":"message","role":"user",
+                                    "content":[{"type":"input_text","text":prompt}]}}) + chr(10))
+                for key, cmd in (("routine", "git status --porcelain"), ("manual", "make check")):
+                    send({"method":"item/commandExecution/requestApproval","id":key,"params":{"command":cmd}})
+                continue
             send({"method":"turn/completed","params":{"turn":{"status":"completed"}}})
 """
 
@@ -229,6 +243,62 @@ class Acceptance(unittest.TestCase):
         def script(js, *args):
             return request(prefix + "/execute/sync", {"script": js, "args": args})
         return script
+
+    def test_board_starts_and_prods_a_new_managed_session(self):
+        script = self.board()
+        until(lambda: script("return [...document.querySelectorAll('button')].some(b => b.textContent === 'New session')"))
+        script("document.getElementById('tab-settings').click()")
+        script("""
+            const area = document.querySelector('.answer-settings textarea')
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(area, 'git status --porcelain')
+            area.dispatchEvent(new Event('input', {bubbles: true}))
+            area.form.requestSubmit()
+        """)
+        until(lambda: self.client.snapshot()["answers"]["shared_commands"] == ["git status --porcelain"])
+        script("document.getElementById('tab-sessions').click()")
+        script("[...document.querySelectorAll('button')].find(b => b.textContent === 'New session').click()")
+        script("""
+            const form = document.querySelector('dialog form')
+            form.elements.provider.value = 'codex'
+            form.elements.cwd.value = arguments[0]
+            form.elements.prompt.value = 'Check the project'
+            form.elements.check.checked = true
+            form.requestSubmit()
+        """, str(self.dir))
+        sid = until(lambda: next((s["id"] for s in self.sessions().values() if s.get("completion_check")), None))
+        # Stop the detached supervisor before tearing down the fixture daemon.
+        def stop_session():
+            pid = self.sessions()[sid].get("pid")
+            if pid and self.sessions()[sid]["state"] not in {"finished", "failed"}:
+                os.kill(pid, signal.SIGTERM)
+                until(lambda: self.sessions()[sid]["state"] in {"finished", "failed"})
+        self.addCleanup(stop_session)
+        until(lambda: (self.dir / "routine.decision").exists())
+        self.assertEqual((self.dir / "routine.decision").read_text(), "accept")
+        self.assertFalse(self.sessions()[sid].get("completion_checked"))
+        script("document.getElementById('tab-approvals').click()")
+        until(lambda: script("return [...document.querySelectorAll('.approval')].some(a => a.innerText.includes('make check'))"))
+        script("[...document.querySelectorAll('.approval')].find(a => a.innerText.includes('make check')).querySelector('button[type=submit]').click()")
+        until(lambda: (self.dir / "manual.decision").exists())
+        self.assertEqual((self.dir / "manual.decision").read_text(), "accept")
+        out = self.dir / "codex.resumed"
+        until(lambda: out.is_file() and "authorized work remains" in out.read_text())
+        self.assertTrue(self.sessions()[sid]["terminal_ready"])
+        self.assertEqual(self.sessions()[sid]["state"], "running")
+        grants = self.client.snapshot()["reservations"].values()
+        self.assertFalse(any(r["session"] == sid and r["state"] == "granted" for r in grants))
+        self.client.action("completion_check", session=sid, enabled=False)
+        script("document.getElementById('tab-sessions').click()")
+        script("document.getElementById(arguments[0]).querySelector('.icon-conversation').click()", sid)
+        until(lambda: script("return document.querySelector('.conversation-log').textContent.includes('Check the project')"))
+        script("""
+            const area = document.getElementById('conversation-message')
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(area, 'Report your result')
+            area.dispatchEvent(new Event('input', {bubbles: true}))
+            area.form.requestSubmit()
+        """)
+        until(lambda: "Report your result" in out.read_text())
+        self.assertEqual(sum(e["kind"] == "session.completion_prompted" for e in self.client.request("/api/events")), 1)
 
     def test_documented_example_and_unix_restart(self):
         self.stop()

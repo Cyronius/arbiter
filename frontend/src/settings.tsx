@@ -166,17 +166,23 @@ type AnswerFields = Pick<AnswerSummary, 'mode' | 'permission' | 'question' | 'bo
 export function AnswerSettings({current, onSaved}: {current: AnswerSummary; onSaved: () => void}) {
   const saved: AnswerFields = {mode: current.mode, permission: current.permission, question: current.question, board: current.board};
   const [draft, setDraft] = useState<AnswerFields>();
+  const [commands, setCommands] = useState<{text: string; original: string[]}>();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{message: string; error?: boolean}>();
   const fields = draft ?? saved;
-  const dirty = JSON.stringify(fields) !== JSON.stringify(saved);
+  const commandText = commands?.text ?? (current.shared_commands ?? []).join('\n');
+  const commandList = commandText.split('\n').map(line => line.trim()).filter(Boolean);
+  const commandsChanged = commands && JSON.stringify(commandList) !== JSON.stringify(commands.original);
+  const dirty = commandsChanged || JSON.stringify(fields) !== JSON.stringify(saved);
   const usesJudge = [fields.mode, fields.permission, fields.question].includes('judge');
 
   async function save(settings: AnswerFields | null) {
     setBusy(true);
     setFeedback(undefined);
     try {
-      await api('/api/action', {action: 'save_answers', data: {settings}});
+      await api('/api/action', {action: 'save_answers', data: {settings, ...(settings && commandsChanged ?
+        {shared_commands: commandList, expected_commands: commands.original} : {})}});
+      setCommands(undefined);
       setDraft(undefined);
       setFeedback({message: settings ? 'Answer settings saved.' : 'Configuration file settings restored.'});
       onSaved();
@@ -206,6 +212,12 @@ export function AnswerSettings({current, onSaved}: {current: AnswerSummary; onSa
           {choice('permission', 'Permission prompts')}
           {choice('question', 'Questions')}
         </div>
+        {current.shared_commands && <label>Additional shared shell commands
+          <textarea rows={3} value={commandText} onChange={e => setCommands({text: e.target.value,
+            original: commands?.original ?? current.shared_commands ?? []})} placeholder="python -m unittest discover -q"/>
+          <small>One exact command per line. Rules and Judge can approve these across providers in every project.
+            Use config.toml for directory-specific rules.</small>
+        </label>}
         <p className="settings-help answer-rule-count">{current.rules} {current.rules === 1 ? 'rule' : 'rules'} loaded</p>
         {usesJudge && !current.judge_available && <p className="notice">The judge needs an operator provider. Until one is chosen, these requests go to a person.</p>}
         <label className="event-option answer-board-option"><input type="checkbox" checked={fields.board} onChange={e => setDraft({...fields, board: e.target.checked})}/>

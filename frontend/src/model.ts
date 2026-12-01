@@ -4,6 +4,8 @@ export interface Session {
   kind: string;
   state: string;
   status?: string;
+  cwd?: string;
+  completion_check?: boolean;
   stale_reason?: string;
   worker_survived?: boolean;
   terminal_mode?: string;
@@ -40,6 +42,7 @@ export interface AnswerSummary {
   question: AnswerMode | '';
   board: boolean;
   rules: number;
+  shared_commands?: string[];
   judge_available: boolean;
   overridden: boolean;
   approval_wait_s: number;
@@ -79,6 +82,7 @@ export interface Reservation {
   eta?: number;
   stale_at?: number;
   measure?: boolean;
+  measure_expired?: boolean;
   disk_gb?: number;
   disk_path?: string;
   cpu: number;
@@ -153,6 +157,7 @@ export interface BoardState {
   operator_decisions?: {action: string; session: string; created: number; reason: string; decision?: string}[];
   cursor: number;
   conversation_viewer?: boolean;
+  managed_providers?: string[];
 }
 
 export const terminal = (session: Session) => ['finished', 'failed'].includes(session.state);
@@ -164,6 +169,7 @@ export function describe(reservation: Reservation) {
     reservation.label,
     reservation.exclusive.join(', '),
     reservation.measure && 'whole machine measurement',
+    reservation.measure_expired && 'measurement window ended',
     reservation.disk_gb && `${reservation.disk_gb} GB disk · ${reservation.disk_path}`,
     reservation.cpu && `${reservation.cpu} CPU`,
     reservation.memory_mb && `${reservation.memory_mb} MiB`,
@@ -190,5 +196,5 @@ export async function api<T>(path: string, body?: object, signal?: AbortSignal):
   return result;
 }
 
-export const action = (name: string, data: object) => api('/api/action', {action: name, data});
+export const action = <T = unknown>(name: string, data: object) => api<T>('/api/action', {action: name, data});
 export const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
