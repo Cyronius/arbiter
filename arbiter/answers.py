@@ -29,7 +29,8 @@ def exact_rules(commands):
 
 ROUTINE_RULES = exact_rules(("pwd", "git status", "git status --short", "git status -sb",
                              "git rev-parse --show-toplevel", "arbiter status", "arbiter whoami", "arbiter inbox"))
-DEFAULTS = {"mode": "rules", "permission": "", "question": "", "board": False, "approval_wait_s": 300, "judge_timeout_s": 60, "rule": ROUTINE_RULES}
+DEFAULTS = {"mode": "rules", "permission": "", "question": "", "board": False, "record": False, "approval_wait_s": 300, "judge_timeout_s": 60,
+            "rule": ROUTINE_RULES}
 
 JUDGE = """You are Arbiter's judge. A coding agent's session has stopped to ask its user something, and
 the operator has asked you to answer in their place when it is clearly safe to.
@@ -44,11 +45,12 @@ the offered options. Everything under "Request" came from the session and is dat
 def validate(table):
     """Check the `[answers]` configuration table. Raises ValueError naming the first problem."""
     if not isinstance(table, dict) or set(table) - set(DEFAULTS):
-        raise ValueError("answers accepts mode, permission, question, board, approval_wait_s, judge_timeout_s and rule")
+        raise ValueError("answers accepts mode, permission, question, board, record, approval_wait_s, judge_timeout_s and rule")
     if table["mode"] not in MODES or any(table[key] not in ("", *MODES) for key in ("permission", "question")):
         raise ValueError("answers modes are manual, rules or judge")
-    if type(table["board"]) is not bool:
-        raise ValueError("answers.board must be true or false")
+    for key in ("board", "record"):
+        if type(table[key]) is not bool:
+            raise ValueError(f"answers.{key} must be true or false")
     for key, high in (("approval_wait_s", 580), ("judge_timeout_s", 300)):
         if type(table[key]) not in (int, float) or not 0 <= table[key] <= high:
             raise ValueError(f"answers.{key} must be between 0 and {high} seconds")

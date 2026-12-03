@@ -33,6 +33,8 @@ STALE_CHECK_COOLDOWN_S = 300
 OPERATOR_FIELDS = ("provider", "model", "manage_resources", "approve_inbox", "reply_messages", "review_status", "instructions")
 SCHEDULER_SWITCHES = ("auto_approve_inbox", "preserve_interactivity")
 ACTIVE = {"requested", "granted", "suspended"}
+OBSERVED_PARAMS_LIMIT = 30000  # the same bound as an approval's params
+OBSERVED_OPEN_LIMIT = 32       # observed prompts per session still waiting for an outcome
 # A "needs you" note from a provider hook is advisory: hooks can miss the event that clears it
 # (an interrupted prompt fires no Stop), so it lapses on its own.
 ATTENTION_TTL_S = 3600
@@ -470,6 +472,7 @@ class Store:
             out["follow_up"] = COMPLETION_CHECK
             self.emit("session.completion_prompted", s["id"])
         self.hook_attention(s, d, now)
+        self.settle_observations(s, d)
         if d.get("event") == "end":
             if self.workers_alive(s):
                 raise ValueError("The supervisor must finish after tracked work exits")
@@ -1359,7 +1362,7 @@ class Store:
 
     def answer_summary(self) -> dict:
         settings = self.answer_settings()
-        return {**{key: settings[key] for key in ("mode", "permission", "question", "board", "approval_wait_s", "judge_timeout_s")},
+        return {**{key: settings[key] for key in ("mode", "permission", "question", "board", "record", "approval_wait_s", "judge_timeout_s")},
                 "shared_commands": list(self.state.get("shared_commands", [])),
                 "rules": len(settings["rule"]), "judge_available": bool(self.operator_policy()["provider"]) and not self.config.error,
                 "overridden": "answer_settings" in self.state}
@@ -1404,6 +1407,7 @@ class Store:
         verdict = self.policy(s, draft)
         concurrent, board = request.get("concurrent") is True, self.board_answers(s)
         if not answers.answerable(draft["prompt"]) or not (verdict.get("response") or verdict.get("judge") or board or concurrent):
+            self.observe(s, draft, verdict, request.get("key"))
             return {}
         a = self._a_approval_request(s, draft, now)
         if request.get("key"):
@@ -1420,6 +1424,51 @@ class Store:
             a["hold_until"] = now + hold
         out["hold_s"] = None if concurrent else hold
         return out
+
+    def observe(self, s: dict, draft: dict, verdict: dict, key) -> None:
+        """Log a prompt left to the session's own dialog, for offline evaluation; never holds or answers it."""
+        if not self.answer_settings()["record"]:
+            return
+        prompt = draft["prompt"]
+        if not answers.answerable(prompt):
+            why = {"left_to_session": "unanswerable"}
+        elif verdict.get("manual"):
+            why = {"left_to_session": "manual_rule", "rule": verdict["manual"]}
+        elif answers.mode_for(self.answer_settings(), s, prompt) == "manual":
+            why = {"left_to_session": "manual_mode"}
+        else:
+            why = {"left_to_session": "undecided"}
+        oid = ident("o")
+        body = {"observation": oid, "method": draft["method"], "prompt": prompt, "vendor": s.get("provider") or s["kind"],
+                "mode": bindings.mode_of(s) or "managed", "cwd": s.get("cwd"), **why}
+        params = draft["params"]
+        if len(json.dumps(params)) <= OBSERVED_PARAMS_LIMIT:
+            body["params"] = params
+        else:
+            body["params_omitted"] = True
+        if isinstance(key, str) and key:
+            body["key"] = key[:200]
+            s["observed"] = (s.get("observed", []) + [{"id": oid, "key": body["key"]}])[-OBSERVED_OPEN_LIMIT:]
+        self.emit("approval.observed", s["id"], **body)
+
+    def settle_observations(self, s: dict, d: dict) -> None:
+        """Record what followed an observed prompt: its call completed, or the turn ended without that."""
+        open_ = s.get("observed")
+        if not open_:
+            return
+        if d.get("resolve"):
+            for o in open_:
+                if o["key"] == d["resolve"]:
+                    self.emit("approval.observed_outcome", s["id"], observation=o["id"], outcome="completed")
+            open_ = [o for o in open_ if o["key"] != d["resolve"]]
+        if d.get("settled") or d.get("event") == "end":
+            for o in open_:
+                self.emit("approval.observed_outcome", s["id"], observation=o["id"], outcome="not_observed")
+            open_ = []
+        if open_:
+            s["observed"] = open_
+        else:
+            s.pop("observed", None)
 
     def expire_request(self, s: dict, aid, now: float, reason: str) -> None:
         a = self.state["approvals"].get(aid)

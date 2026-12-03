@@ -526,6 +526,42 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(state["sessions"][self.session]["attention"][0]["kind"], "permission")
 
     # Traces: ANSWERS-MODES
+    def test_record_keeps_prompts_left_to_the_session_without_holding_or_answering_them(self):
+        store = self.store("rules", record=True)
+        observed = lambda: [e for e in store.events() if e["kind"].startswith("approval.observed")]
+        self.assertEqual(self.hook(store, "make deploy")["request"], {})   # still the session's own prompt, no hold
+        self.assertEqual(self.hook(store, "rm -rf build", key="k2")["request"], {})
+        self.assertIn("response", self.hook(store, "git status", key="k3")["request"])  # answered by rule: an approval, not an observation
+        state = store.snapshot()
+        self.assertEqual(len(state["approvals"]), 1)
+        self.assertEqual(state["sessions"][self.session]["attention"][0]["kind"], "permission")
+        first, second = (e["data"] for e in observed())
+        self.assertEqual((first["left_to_session"], first["vendor"], first["mode"], first["key"]), ("undecided", "claude", "attached", "k1"))
+        self.assertEqual(first["prompt"]["subject"], {"tool": "shell", "name": "Bash", "commands": ["make deploy"]})
+        self.assertEqual(first["params"], shell("make deploy"))
+        self.assertEqual((second["left_to_session"], second["rule"]), ("manual_rule", "careful"))
+        # The call for k1 completes; k2 never does before the turn ends.
+        store.apply("hook", {"session": self.session, "resolve": "k1"})
+        store.apply("hook", {"session": self.session, "settled": True})
+        outcomes = {e["data"]["observation"]: e["data"]["outcome"] for e in observed() if e["kind"] == "approval.observed_outcome"}
+        self.assertEqual(outcomes, {first["observation"]: "completed", second["observation"]: "not_observed"})
+        self.assertNotIn("observed", store.snapshot()["sessions"][self.session])
+
+    def test_record_is_off_by_default_and_notes_manual_mode_and_large_params(self):
+        store = self.store()
+        self.hook(store, "make deploy")
+        self.assertFalse([e for e in store.events() if e["kind"].startswith("approval.observed")])
+        self.assertFalse(store.snapshot()["answers"]["record"])
+        store = self.store(record=True)
+        request = {"method": "hook/PermissionRequest", "key": "big",
+                   "params": {"tool_name": "Write", "tool_input": {"file_path": "/p/a.txt", "content": "x" * 40000}}}
+        self.assertEqual(store.apply("hook", {"session": self.session, "request": request})["request"], {})
+        data = next(e["data"] for e in store.events() if e["kind"] == "approval.observed")
+        self.assertEqual((data["left_to_session"], data.get("params"), data["params_omitted"]), ("manual_mode", None, True))
+        self.assertEqual(data["prompt"]["subject"]["paths"], ["/p/a.txt"])
+        with self.assertRaisesRegex(ValueError, "record must be true or false"):
+            answers.validate({**answers.DEFAULTS, "record": "yes"})
+
     def test_rules_answer_at_once_and_record_why(self):
         store = self.store("rules")
         out = self.hook(store, "git status")["request"]

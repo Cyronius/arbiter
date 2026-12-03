@@ -100,6 +100,7 @@ mode = "rules"         # manual, rules or judge
 permission = "rules"   # optional, for permission prompts
 question = "manual"    # optional, for questions and elicitations
 board = true           # route supported terminal prompts to the Approvals tab
+record = false         # keep prompts left to the session in the event log, for offline evaluation
 
 [[answers.rule]]
 name = "git reads"
@@ -115,6 +116,8 @@ effect = "manual"
 ```
 
 A rule can also match `vendor`, `session` (`attached` or `managed`), `cwd`, `kind` (`permission` or `question`), `server` and `mcp_tool`, and `path` for file tools. `deny` beats `manual`, which beats `allow`, whatever the order. An `allow` covers a shell request only when every command in it matches, and never one that uses substitution, redirection or grouping. A `manual` rule keeps the judge away from what it matches. The judge is one model call with no tools through the operator provider; a bad reply, an error or `judge_timeout_s` (60 s) leaves the request to a person. Every automatic answer is recorded with its rule or the model's reason and shown under **Operator decisions**. An answer always covers one request and never grants anything lasting.
+
+With `record = true`, a prompt that Arbiter leaves to the session's own dialog is still written to the event log as `approval.observed`. The event holds the normalized request, its raw parameters (omitted above 30,000 characters), the vendor, the directory, and why Arbiter stayed out. A later `approval.observed_outcome` says whether that tool call `completed` or the turn ended with no completed call (`not_observed`). Recording holds nothing and answers nothing. A completed call shows that the call ran, not who allowed it. Events are kept for the retention period, and only the operator token can read them.
 
 Set the modes on the board under **Settings**, or with `arbiter answers --mode rules --question manual --board on`. `arbiter answers --session SESSION --board on` does it for one session, as does the board button on its row.
 
