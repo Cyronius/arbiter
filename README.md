@@ -121,6 +121,16 @@ With `record = true`, a prompt that Arbiter leaves to the session's own dialog i
 
 Set the modes on the board under **Settings**, or with `arbiter answers --mode rules --question manual --board on`. `arbiter answers --session SESSION --board on` does it for one session, as does the board button on its row.
 
+To send Codex permission prompts to the judge and keep deferred requests on the Approvals board, add this to `config.toml`:
+
+```toml
+[answers.vendor.codex]
+permission = "judge"
+board = true
+```
+
+Vendor tables accept `permission`, `question` and `board`. A session's explicit setting takes precedence over its vendor's setting. Omitted keys inherit the global settings. `arbiter answers` shows the configured vendor settings.
+
 What reaches Arbiter depends on what each vendor lets something outside the session answer:
 
 | Session | Permission prompts | Agent questions | MCP elicitations |

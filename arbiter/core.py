@@ -1341,7 +1341,10 @@ class Store:
     def board_answers(self, s: dict) -> bool:
         """Whether a person may answer this session's prompts on the board while a hook holds them."""
         chosen = s.get("answers", {}).get("board")
-        return self.answer_settings()["board"] if chosen is None else chosen
+        if chosen is not None:
+            return chosen
+        settings = self.answer_settings()
+        return answers.vendor_settings(settings, s).get("board", settings["board"])
 
     def policy(self, s: dict, approval: dict) -> dict:
         """What Arbiter itself does with a request, before anyone is asked: an answer, the judge, or nothing."""
@@ -1431,7 +1434,7 @@ class Store:
 
     def answer_summary(self) -> dict:
         settings = self.answer_settings()
-        return {**{key: settings[key] for key in ("mode", "permission", "question", "board", "record", "approval_wait_s", "judge_timeout_s")},
+        return {**{key: settings[key] for key in ("mode", "permission", "question", "board", "record", "approval_wait_s", "judge_timeout_s", "vendor")},
                 "shared_commands": list(self.state.get("shared_commands", [])),
                 "rules": len(settings["rule"]), "judge_available": bool(self.operator_policy()["provider"]) and not self.config.error,
                 "overridden": "answer_settings" in self.state}

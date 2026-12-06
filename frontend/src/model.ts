@@ -41,6 +41,7 @@ export interface AnswerSummary {
   permission: AnswerMode | '';
   question: AnswerMode | '';
   board: boolean;
+  vendor?: Record<string, {permission?: AnswerMode; question?: AnswerMode; board?: boolean}>;
   rules: number;
   shared_commands?: string[];
   judge_available: boolean;

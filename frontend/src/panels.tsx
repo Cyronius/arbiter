@@ -206,7 +206,8 @@ export function Sessions({state, grouping, onGroupingChange, approvals, start, c
           {group.sessions.map(session => <SessionRow key={session.id} session={session} name={name}
             reservations={bySession.get(session.id) ?? []} states={statesFor(session)}
             latest={latest(session)} queueReason={bySession.get(latest(session)?.id ?? '')?.find(r => r.state === 'requested')?.reason}
-            conversation={Boolean(state.conversation_viewer)} boardAnswers={Boolean(state.answers?.board)}
+            conversation={Boolean(state.conversation_viewer)}
+            boardAnswers={state.answers?.vendor?.[session.provider || session.kind]?.board ?? Boolean(state.answers?.board)}
             compose={compose} inspect={inspect} run={run} busy={pending.has(session.id)}/>)}
         </section>)}
       </div>}

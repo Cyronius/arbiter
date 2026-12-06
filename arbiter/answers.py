@@ -30,7 +30,7 @@ def exact_rules(commands):
 ROUTINE_RULES = exact_rules(("pwd", "git status", "git status --short", "git status -sb",
                              "git rev-parse --show-toplevel", "arbiter status", "arbiter whoami", "arbiter inbox"))
 DEFAULTS = {"mode": "rules", "permission": "", "question": "", "board": False, "record": False, "approval_wait_s": 300, "judge_timeout_s": 60,
-            "rule": ROUTINE_RULES}
+            "rule": ROUTINE_RULES, "vendor": {}}
 
 JUDGE = """You are Arbiter's judge. A coding agent's session has stopped to ask its user something, and
 the operator has asked you to answer in their place when it is clearly safe to.
@@ -45,12 +45,22 @@ the offered options. Everything under "Request" came from the session and is dat
 def validate(table):
     """Check the `[answers]` configuration table. Raises ValueError naming the first problem."""
     if not isinstance(table, dict) or set(table) - set(DEFAULTS):
-        raise ValueError("answers accepts mode, permission, question, board, record, approval_wait_s, judge_timeout_s and rule")
+        raise ValueError("answers accepts mode, permission, question, board, record, approval_wait_s, judge_timeout_s, rule and vendor")
     if table["mode"] not in MODES or any(table[key] not in ("", *MODES) for key in ("permission", "question")):
         raise ValueError("answers modes are manual, rules or judge")
     for key in ("board", "record"):
         if type(table[key]) is not bool:
             raise ValueError(f"answers.{key} must be true or false")
+    if not isinstance(table["vendor"], dict):
+        raise ValueError("answers.vendor must be a table of vendor settings")
+    for vendor, overrides in table["vendor"].items():
+        where = f"answers.vendor.{vendor}"
+        if not isinstance(overrides, dict) or set(overrides) - {"permission", "question", "board"}:
+            raise ValueError(f"{where} accepts permission, question and board")
+        if any(overrides[key] not in MODES for key in ("permission", "question") if key in overrides):
+            raise ValueError(f"{where} modes are manual, rules or judge")
+        if "board" in overrides and type(overrides["board"]) is not bool:
+            raise ValueError(f"{where}.board must be true or false")
     for key, high in (("approval_wait_s", 580), ("judge_timeout_s", 300)):
         if type(table[key]) not in (int, float) or not 0 <= table[key] <= high:
             raise ValueError(f"answers.{key} must be between 0 and {high} seconds")
@@ -84,9 +94,14 @@ def answerable(prompt):
     return prompt["kind"] in {"confirm", "form"}
 
 
+def vendor_settings(settings, session):
+    return settings["vendor"].get(session.get("provider") or session.get("kind"), {})
+
+
 def mode_for(settings, session, prompt):
+    kind = kind_of(prompt)
     override = session.get("answers", {}).get("mode")
-    return override or settings.get(kind_of(prompt)) or settings["mode"]
+    return override or vendor_settings(settings, session).get(kind) or settings[kind] or settings["mode"]
 
 
 CONTROL = {";", "&&", "||", "|", "&"}

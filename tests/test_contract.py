@@ -364,12 +364,17 @@ class PolicyTests(unittest.TestCase):
     def test_configuration_is_validated(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.toml"
-            path.write_text('[answers]\nmode = "rules"\nquestion = "manual"\n\n[[answers.rule]]\ntool = "shell"\ncommand = \'^git status\'\neffect = "allow"\n')
-            self.assertEqual(load(path)["answers"]["rule"][0]["effect"], "allow")
+            path.write_text('[answers]\nmode = "rules"\nquestion = "manual"\n\n[[answers.rule]]\ntool = "shell"\ncommand = \'^git status\'\neffect = "allow"\n'
+                            '\n[answers.vendor.codex]\npermission = "judge"\nboard = true\n')
+            settings = load(path)["answers"]
+            self.assertEqual(settings["rule"][0]["effect"], "allow")
+            self.assertEqual(settings["vendor"], {"codex": {"permission": "judge", "board": True}})
             for bad in ('[answers]\nmode = "auto"\n', '[[answers.rule]]\neffect = "allow"\n', '[[answers.rule]]\ntool = "shell"\neffect = "maybe"\n',
                         '[[answers.rule]]\ntool = "shell"\ncommand = "("\neffect = "allow"\n', '[[answers.rule]]\ntool = "shell"\neffect = "answer"\n',
                         '[[answers.rule]]\ntool = "shell"\neffect = "allow"\nvalues = {a = "b"}\n', '[answers]\napproval_wait_s = 900\n',
-                        '[bindings]\nallow = "acme"\n'):
+                        '[bindings]\nallow = "acme"\n', '[answers]\nvendor = []\n', '[answers.vendor]\ncodex = "judge"\n',
+                        '[answers.vendor.codex]\npermission = "auto"\n', '[answers.vendor.codex]\nboard = "on"\n',
+                        '[answers.vendor.codex]\nrule = []\n'):
                 path.write_text(bad)
                 with self.assertRaises(Exception, msg=bad):
                     load(path)
@@ -612,6 +617,38 @@ class RequestTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             store.apply("save_answers", {"settings": {"rule": []}})
         self.assertFalse(store.apply("save_answers", {"settings": None})["overridden"])
+
+    # Traces: ANSWERS-VENDOR-POLICY
+    def test_codex_inherits_vendor_policy_for_permissions_and_keeps_deferrals_on_board(self):
+        vendor = {"codex": {"permission": "judge", "board": True}}
+        store = self.store("rules", vendor=vendor, judge_timeout_s=20, approval_wait_s=120)
+        codex = store.apply("attach", {"provider": "codex", "external_id": UUID, "cwd": "/p"})["id"]
+        request = {"method": "hook/PermissionRequest", "params": shell("make deploy"), "key": "deploy"}
+        self.assertEqual(self.hook(store, "make deploy")["request"], {})
+        self.assertEqual(store.snapshot()["answers"]["vendor"], vendor)
+        settings = store.answer_settings()
+        self.assertEqual(answers.mode_for(settings, store.state["sessions"][codex], {"kind": "form"}), "rules")
+        self.assertEqual(answers.mode_for(settings, store.state["sessions"][codex], {"kind": "confirm"}), "judge")
+        self.assertTrue(store.board_answers(store.state["sessions"][codex]))
+        claude = store.apply("attach", {"provider": "claude", "external_id": UUID, "cwd": "/p"})["id"]
+        self.assertEqual(answers.mode_for(settings, store.state["sessions"][claude], {"kind": "confirm"}), "rules")
+        self.assertFalse(store.board_answers(store.state["sessions"][claude]))
+        store.apply("session_answers", {"session": codex, "board": False})
+        self.assertFalse(store.board_answers(store.state["sessions"][codex]))
+        store.apply("session_answers", {"session": codex, "board": None})
+        self.assertTrue(store.board_answers(store.state["sessions"][codex]))
+
+        out = store.apply("hook", {"session": codex, "request": request})["request"]
+        approval = store.snapshot()["approvals"][out["approval"]]
+        self.assertEqual((out["hold_s"], approval["judge"]), (120, "pending"))
+        store.apply("judge_decision", {"approval": out["approval"], "reason": "Uncertain"})
+        approval = store.snapshot()["approvals"][out["approval"]]
+        self.assertEqual((approval["judge"], approval["state"]), ("deferred", "pending"))
+        store.apply("approval_answer", {"session": codex, "approval": out["approval"], "answer": {"decision": "deny"}})
+        self.assertEqual(store.snapshot()["approvals"][out["approval"]]["state"], "answered")
+
+        store.apply("session_answers", {"session": codex, "mode": "manual", "board": False})
+        self.assertEqual(store.apply("hook", {"session": codex, "request": request})["request"], {})
 
     # Traces: ANSWERS-CONCURRENT-PLUGIN
     def test_a_concurrent_plugin_always_raises_the_approval_and_can_withdraw_it(self):

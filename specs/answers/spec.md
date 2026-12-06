@@ -94,17 +94,25 @@ In **Settings → Prompts and questions**, the operator adds exact commands, one
 
 **Acceptance criteria:** after saving `make check` and `make deploy`, a Claude hook and a Codex request for `make check` are answered. A save with an old `expected_commands` → `changed`. A line `make && pwd` → `literal`. After removal, the Codex request is `pending`.
 
+### ANSWERS-VENDOR-POLICY: A vendor can set the answer modes and board answering
+**Applies to:** arbiter
+**Verification:** test
+
+`[answers.vendor.<provider>]` sets `permission`, `question` or `board` for the sessions of that provider. Omitted keys inherit the global `[answers]` settings. A session's own override beats its vendor's setting, which beats the global one. The provider is the session's `provider`, or its `kind` for a session registered by kind. `arbiter answers` shows the configured vendor table.
+
+**Acceptance criteria:** with `[answers.vendor.codex] permission = "judge"` and `board = true`, a Codex `make deploy` request holds for board answering and the judge's deferral stays on the board, while a Claude request follows the global mode. `session_answers board=False` turns board answering off for that Codex session; clearing it follows the vendor again. A non-table `vendor`, a non-table provider entry, an unknown key, a mode other than the three, or a non-boolean `board` → `ValueError`.
+
 ### ANSWERS-CONFIG-VALIDATION: Bad answer settings are refused
 **Applies to:** arbiter
 **Verification:** test
 
-**Acceptance criteria:** each of these fails to load: mode `auto`; a rule with nothing to match; effect `maybe`; an invalid regular expression; an `answer` rule without values; an `allow` rule with values; `approval_wait_s = 900` (limit 580); `[bindings] allow` as a string.
+**Acceptance criteria:** each of these fails to load: mode `auto`; a rule with nothing to match; effect `maybe`; an invalid regular expression; an `answer` rule without values; an `allow` rule with values; `approval_wait_s = 900` (limit 580); `[bindings] allow` as a string; `vendor = []`; a vendor entry that is not a table, has an unknown key, names a mode other than the three, or sets `board` to something other than a boolean.
 
 ### ANSWERS-SESSION-OVERRIDE: One session can have its own mode or board setting
 **Applies to:** arbiter
 **Verification:** test
 
-The operator can set the mode and board answering for one session. Clearing both removes the override. Board settings for all sessions can be saved and restored to the config file. Invalid modes and rule lists from the board are refused.
+The operator can set the mode and board answering for one session. Clearing both removes the override, so the session follows its vendor and then the global setting. Board settings for all sessions can be saved and restored to the config file. Invalid modes and rule lists from the board are refused.
 
 **Acceptance criteria:** after `session_answers board=True mode=rules`, `make deploy` holds for 300 s and `git status` is answered. After clearing, the session has no `answers`. `save_answers` with mode `always`, or with a `rule` list → `ValueError`. `save_answers settings=None` → `overridden: false`.
 
