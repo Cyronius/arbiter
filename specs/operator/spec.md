@@ -99,9 +99,9 @@ A preset stores a provider, model, enabled actions and instructions by name on t
 **Applies to:** arbiter
 **Verification:** manual
 
-Applied operator decisions, rule answers and judge answers appear under **Operator decisions** on the board and as `operator.decided` events.
+Applied operator decisions, rule answers and judge answers appear under **Operator decisions** on the board and as `operator.decided` events. Each decision names its subject; a session decision links to that session, and a job's decision links to its owning session and to the job, whose state and finish time are shown.
 
-**Verification (manual):** turn on `auto_approve_inbox`, let a session read its inbox, and confirm the board shows the decision with its rule.
+**Verification (manual):** turn on `auto_approve_inbox`, let a session read its inbox, and confirm the board shows the decision with its rule. With a finished job decision, follow both links and confirm the focused row.
 
 ## Findings
 

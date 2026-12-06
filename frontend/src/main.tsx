@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ActionIcon} from './action-icon';
 import {CodeBlock, Markdown} from './markdown';
@@ -342,15 +342,18 @@ function Conversation({session, close, thread, name, sent}: {
         <ActionIcon icon="send" label={sending ? 'Sending message…' : 'Send message (Enter)'} className="primary" type="submit" disabled={sending || !draft.trim()}/>
       </div>
       {sendError ? <p className="notice" role="alert">{sendError}</p>
-        : <p className="muted compose-hint">{session.provider === 'codex' ? 'Enter sends · Shift+Enter or Ctrl+Enter for a new line · Codex gets it right away as your next input, even when idle.' : session.provider === 'claude' ? 'Enter sends · Shift+Enter or Ctrl+Enter for a new line · Claude gets it right away as a cross-session message, even when idle.' : "Enter sends · Shift+Enter or Ctrl+Enter for a new line · Reaches the session at its next tool call or turn; an idle session won't see it until then."}</p>}
+        : <p className="muted compose-hint">Enter sends · Shift+Enter or Ctrl+Enter for a new line. If immediate delivery is unavailable, Arbiter keeps the message in the inbox.</p>}
     </form> : <p className="muted">This session has ended; messages can no longer be delivered.</p>}
   </Dialog>;
 }
 
+function boardLocation() {
+  return {grouping: groupingFromUrl(), tab: tabFromUrl(), sessionAnchor: location.hash.slice(1)};
+}
+
 function App() {
   const {state, connection, error, refresh, updateSettings} = useBoard();
-  const [grouping, setGrouping] = useState(groupingFromUrl);
-  const [tab, setTab] = useState(tabFromUrl);
+  const [{grouping, tab, sessionAnchor}, setLocation] = useState(boardLocation);
   const [compose, setCompose] = useState<string | null>();
   const [starting, setStarting] = useState(false);
   const [conversation, setConversation] = useState<Session>();
@@ -359,13 +362,19 @@ function App() {
   const inFlight = useRef(new Set<string>());
 
   useEffect(() => {
-    const update = () => {
-      setGrouping(groupingFromUrl());
-      setTab(tabFromUrl());
-    };
+    const update = () => setLocation(boardLocation());
     window.addEventListener('popstate', update);
-    return () => window.removeEventListener('popstate', update);
+    window.addEventListener('hashchange', update);
+    return () => {
+      window.removeEventListener('popstate', update);
+      window.removeEventListener('hashchange', update);
+    };
   }, []);
+
+  function navigate(url: URL) {
+    history.pushState(null, '', url);
+    setLocation(boardLocation());
+  }
 
   function chooseGrouping(group: Grouping) {
     if (group === grouping) return;
@@ -375,8 +384,7 @@ function App() {
     url.searchParams.delete('concept');
     if (group === 'flat') url.searchParams.delete('group');
     else url.searchParams.set('group', group);
-    history.pushState(null, '', url);
-    setGrouping(group);
+    navigate(url);
   }
 
   function chooseTab(next: BoardTab) {
@@ -386,8 +394,13 @@ function App() {
     url.searchParams.delete('k');
     if (next === 'sessions') url.searchParams.delete('tab');
     else url.searchParams.set('tab', next);
-    history.pushState(null, '', url);
-    setTab(next);
+    navigate(url);
+  }
+
+  function openSession(event: MouseEvent<HTMLAnchorElement>) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate(new URL(event.currentTarget.href));
   }
 
   useEffect(() => {
@@ -453,12 +466,13 @@ function App() {
       {state && <BoardTabs selected={tab} onSelect={chooseTab}>{{
         sessions: <Sessions state={state} grouping={grouping} onGroupingChange={chooseGrouping} approvals={approvals}
           start={() => setStarting(true)} composeAll={() => setCompose(null)} name={name} reservations={reservations} compose={setCompose}
-          inspect={setConversation} run={run} pending={pending}/>,
+          inspect={setConversation} run={run} pending={pending} anchor={tab === 'sessions' ? sessionAnchor : ''}/>,
         reservations: <Reservations reservations={reservations} name={name} run={run} pending={pending}/>,
         approvals: <Approvals entries={approvals} name={name} run={run} pending={pending}/>,
         resources: <Resources state={state} reservations={reservations} name={name}/>,
         messages: <Feed kind="messages" messages={messages} decisions={[]} name={name}/>,
-        operator: <Feed kind="operator" messages={[]} decisions={decisions} name={name} provider={provider || undefined}/>,
+        operator: <Feed kind="operator" messages={[]} decisions={decisions} name={name} provider={provider || undefined}
+          sessions={state.sessions} openSession={openSession}/>,
         settings: state.settings ? <Settings current={state.settings} onSaved={updateSettings}>
           {state.answers && <AnswerSettings current={state.answers} onSaved={() => refresh.current()}/>}</Settings> :
           <p className="empty">Settings are unavailable on this daemon version.</p>,

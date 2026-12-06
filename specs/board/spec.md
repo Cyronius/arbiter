@@ -139,7 +139,9 @@ A click focuses the board's window when one is open (also the sign-in window), a
 
 The board has tabs for Sessions, Reservations, Approvals, Resources, Messages and Operator decisions. Sessions can be grouped flat, by provider (Roster) or by state (Flow). Keyword search and quick filters (**Resource wait**, **Needs approval**) work with every grouping. Groupings and tabs can be bookmarked (`?group=flow`, `?tab=reservations`). Small screens use a **Board area** selector. Conversation text renders as Markdown through React elements, never `innerHTML`.
 
-**Verification (manual):** open `/?tab=reservations&group=flow`, and confirm the tab and grouping. Narrow the window, and confirm the selector replaces the tabs.
+A session link — including one under an operator decision — opens the Sessions tab, clears a filter or search that hides the row, focuses the row and records the session in the URL hash. Back, forward and reload keep the selection.
+
+**Verification (manual):** open `/?tab=reservations&group=flow`, and confirm the tab and grouping. Narrow the window, and confirm the selector replaces the tabs. Follow a decision's session link, then use back, forward and reload.
 
 ### BOARD-TRAY: The Windows tray icon
 **Applies to:** arbiter

@@ -169,10 +169,18 @@ class Acceptance(unittest.TestCase):
             executable = self.dir / kind
             executable.write_text(PROVIDER)
             executable.chmod(0o700)
+        ended = time.time()
+        sessions["upload"] = {**sessions["job"], "id": "upload", "name": "Upload fixtures", "parent": "claude",
+                              "state": "finished", "ended": ended, "outcome": "success"}
         with closing(sqlite3.connect(self.state / "arbiter.sqlite3")) as db, db:
             db.execute("CREATE TABLE state (id INTEGER PRIMARY KEY,body TEXT)")
             db.execute("CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT,at REAL,kind TEXT,session TEXT,body TEXT)")
-            db.execute("INSERT INTO state VALUES(1,?)", (json.dumps({"schema_version": 1, "sessions": sessions}),))
+            decisions = [dict(action="judge", session=kind, provider="codex", decision="defer",
+                              created=time.time(), reason="Needs review") for kind in ("codex", "claude")]
+            decisions.append(dict(action="request_update", session="upload", provider="codex",
+                                  created=ended - 10, reason="Check the upload progress"))
+            db.execute("INSERT INTO state VALUES(1,?)", (json.dumps({"schema_version": 1, "sessions": sessions,
+                                                                    "operator_decisions": decisions}),))
             db.executemany("INSERT INTO events(at,kind,session,body) VALUES(?,?,?,?)", rows)
 
     def start(self):
@@ -243,6 +251,47 @@ class Acceptance(unittest.TestCase):
         def script(js, *args):
             return request(prefix + "/execute/sync", {"script": js, "args": args})
         return script
+
+    # Traces: BOARD-UI, OPERATOR-DECISIONS-LOG
+    def test_operator_decision_links_focus_session_rows(self):
+        script = self.board()
+        until(lambda: script("return document.getElementById('tab-operator') !== null"))
+        script("""
+            const search = document.querySelector('[aria-label="Search sessions"]')
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, 'unmatched')
+            search.dispatchEvent(new Event('input', {bubbles: true}))
+            document.getElementById('tab-operator').click()
+        """)
+        self.assertEqual(script("""
+            return [...document.querySelectorAll('#operator .feed li > div')]
+              .filter(row => row.querySelector('strong').innerText === 'Judged a request')
+              .map(row => row.querySelector('.destination')).map(item =>
+                [item.innerText.trim(), item.querySelector('a').hash]).sort((a, b) => a[1].localeCompare(b[1]))
+        """), [["· Claude · claude · defer", "#claude"], ["· Codex · codex · defer", "#codex"]])
+        self.assertEqual(script("""
+            const row = [...document.querySelectorAll('#operator .feed li > div')].find(item =>
+                item.querySelector('strong').innerText === 'Requested job update')
+            return [row.querySelector('span.destination a').hash, row.querySelector('.decision-work a').hash,
+                    row.querySelector('.decision-work').innerText.includes('Finished at')]
+        """), ["#claude", "#upload", True])
+        script("""
+            const row = document.querySelector('#operator .decision-work').parentElement
+            row.querySelector('span.destination a').click()
+        """)
+
+        def session_focused():
+            return script("""
+                return !document.getElementById('area-sessions')?.hidden &&
+                    document.activeElement.id === 'claude' && location.hash === '#claude'
+            """)
+
+        until(session_focused)
+        script("history.back()")
+        until(lambda: script("return !document.getElementById('area-operator').hidden && !location.hash"))
+        script("history.forward()")
+        until(session_focused)
+        script("location.reload()")
+        until(session_focused)
 
     # Traces: RECOVERY-ACCEPTANCE, AGENT-START-FROM-BOARD
     def test_board_starts_and_prods_a_new_managed_session(self):

@@ -1,4 +1,4 @@
-import {useState, type ReactNode} from 'react';
+import {useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode} from 'react';
 import {ActionIcon} from './action-icon';
 import {groupings, type Grouping} from './grouping';
 import {clock, describe, number, terminal, type Approval, type BoardState, type FormValue, type Message, type PromptField, type Reservation, type Session} from './model';
@@ -47,9 +47,9 @@ function SessionRow({session, name, reservations, conversation, compose, inspect
     if (session.confirm_unknown && !window.confirm('The previous outcome is unknown. Check surviving work for side effects. Start another attempt?')) return;
     run('recover', {session: session.id, confirm_unknown: session.confirm_unknown}, session.id);
   }
-  return <article className="session-row" id={session.id}>
+  return <article className="session-row" id={session.id} tabIndex={-1} aria-labelledby={`${session.id}-title`}>
     <div className="session-name">
-      <h3>{session.title || session.name}</h3>
+      <h3 id={`${session.id}-title`}>{session.title || session.name}</h3>
       <p title={session.id}>{[session.title && session.name, session.provider || session.kind, session.terminal_mode, session.parent && `under ${name(session.parent)}`, session.pid && `PID ${session.pid}`].filter(Boolean).join(' · ')}</p>
     </div>
     <div className="session-state">
@@ -109,12 +109,31 @@ function SessionRow({session, name, reservations, conversation, compose, inspect
   </article>;
 }
 
-export function Sessions({state, grouping, onGroupingChange, approvals, start, composeAll, name, reservations, compose, inspect, run, pending}: {
+export function Sessions({state, grouping, onGroupingChange, approvals, start, composeAll, name, reservations, compose, inspect, run, pending, anchor}: {
   state: BoardState; grouping: Grouping; onGroupingChange: (group: Grouping) => void; approvals: Approval[]; start: () => void; composeAll: () => void; name: Name; reservations: Reservation[];
-  compose: (id: string) => void; inspect: (session: Session) => void; run: Run; pending: ReadonlySet<string>;
+  compose: (id: string) => void; inspect: (session: Session) => void; run: Run; pending: ReadonlySet<string>; anchor: string;
 }) {
   const [filter, setFilter] = useState('active');
   const [query, setQuery] = useState('');
+  const focusedAnchor = useRef('');
+
+  useLayoutEffect(() => {
+    if (!anchor) {
+      focusedAnchor.current = '';
+      return;
+    }
+    if (focusedAnchor.current === anchor || !Object.hasOwn(state.sessions, anchor)) return;
+    const row = document.getElementById(anchor);
+    if (!row) {
+      setFilter('all');
+      setQuery('');
+      return;
+    }
+    focusedAnchor.current = anchor;
+    row.focus({preventScroll: true});
+    row.scrollIntoView({block: 'center'});
+  }, [anchor, filter, query, state.sessions]);
+
   const all = Object.values(state.sessions).reverse();
   const bySession = new Map<string, Reservation[]>();
   for (const reservation of reservations) {
@@ -382,17 +401,47 @@ function MessageBody({message, name}: {message: Message; name: Name}) {
     {(message.topic && message.topic !== 'general' || message.reply_to) && <small>{[message.topic && message.topic !== 'general' && `#${message.topic}`, message.reply_to && 'Reply'].filter(Boolean).join(' · ')}</small>}</>;
 }
 
-const decisionLabels: Record<string, string> = {judge: 'Judged a request', approve_inbox: 'Approved inbox read', promote: 'Raised queue priority', request_update: 'Requested update', reply_message: 'Replied to message', flag_status: 'Flagged status change'};
-function DecisionBody({decision, name}: {decision: Decision; name: Name}) {
-  return <><strong>{decisionLabels[decision.action] ?? decision.action}</strong><span className="destination"> · {name(decision.session)}{decision.decision && ` · ${decision.decision}`}</span><p>{decision.reason}</p></>;
+const decisionLabels: Record<string, string> = {judge: 'Judged a request', approve_inbox: 'Approved inbox read', promote: 'Raised queue priority', request_update: 'Requested update', reply_message: 'Replied to message', flag_status: 'Flagged status change', check_idle: 'Checked on an idle session'};
+const agentLabels: Record<string, string> = {codex: 'Codex', claude: 'Claude', gaia: 'GAIA', opencode: 'OpenCode', job: 'Job', hold: 'Hold'};
+
+function sessionHref(id: string) {
+  const url = new URL(location.href);
+  url.searchParams.set('tab', 'sessions');
+  url.searchParams.delete('k');
+  url.hash = id;
+  return url.pathname + url.search + url.hash;
 }
 
-export function Feed({messages, decisions, kind, name, provider}: {
+function DecisionBody({decision, name, sessions, openSession}: {
+  decision: Decision; name: Name; sessions?: BoardState['sessions']; openSession?: MouseEventHandler<HTMLAnchorElement>;
+}) {
+  const session = sessions?.[decision.session];
+  const work = session?.kind === 'job' || session?.kind === 'hold' ? session : undefined;
+  const owner = work?.parent ? sessions?.[work.parent] : undefined;
+  const target = owner ?? session;
+  const agent = target && (target.provider || target.kind);
+  let label = decisionLabels[decision.action] ?? decision.action;
+  if (work && decision.action === 'request_update') label = `Requested ${work.kind} update`;
+  if (work && decision.action === 'flag_status') label = `Flagged ${work.kind} status`;
+  return <><strong>{label}</strong><span className="destination">
+    {agent && ` · ${agentLabels[agent] ?? agent}`} · {target
+      ? <a href={sessionHref(target.id)} onClick={openSession}>{name(target.id)}</a>
+      : name(decision.session)}{decision.decision && ` · ${decision.decision}`}</span>
+    {work && (owner || work.ended) && <p className="decision-work destination">
+      {owner && <>{agentLabels[work.kind]} <a href={sessionHref(work.id)} onClick={openSession}>{name(work.id)}</a></>}
+      {work.ended && <>{owner && ' · '}{stateLabel(work.state)} at {clock(work.ended)}</>}
+    </p>}
+    <p>{decision.reason}</p></>;
+}
+
+export function Feed({messages, decisions, kind, name, provider, sessions, openSession}: {
   messages: Message[]; decisions: Decision[]; kind: 'messages' | 'operator'; name: Name; provider?: string;
+  sessions?: BoardState['sessions']; openSession?: MouseEventHandler<HTMLAnchorElement>;
 }) {
   const entries = [
     ...messages.map(message => ({id: message.id, at: message.created, body: <MessageBody message={message} name={name}/>})),
-    ...decisions.map((decision, index) => ({id: `decision-${index}`, at: decision.created, body: <DecisionBody decision={decision} name={name}/>})),
+    ...decisions.map((decision, index) => ({id: `decision-${index}`, at: decision.created, body: <DecisionBody decision={decision}
+      name={name} sessions={sessions} openSession={openSession}/>})),
   ].sort((left, right) => right.at - left.at);
   const title = {messages: 'Messages', operator: 'Operator decisions'}[kind];
   return <Panel id={kind} title={title}>

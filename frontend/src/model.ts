@@ -3,6 +3,7 @@ export interface Session {
   name: string;
   kind: string;
   state: string;
+  ended?: number;
   status?: string;
   cwd?: string;
   completion_check?: boolean;
