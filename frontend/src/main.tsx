@@ -322,12 +322,13 @@ function Conversation({session, close, thread, name, sent}: {
             <MessageBody text={message.text}/></>}
       </article>)}
     </div>
-    {thread.length > 0 && <details className="conversation-thread" open={thread.some(message => !message.from && message.to === session.id && !message.acks?.includes(session.id)) || undefined}>
+    {thread.length > 0 && <details className="conversation-thread" open={thread.some(message => !message.from && !message.acks?.includes(session.id)) || undefined}>
       <summary>Arbiter messages <span className="count">{thread.length}</span></summary>
       <ol>{thread.slice(-20).map(message => <li key={message.id} data-from={message.from ? 'session' : 'operator'}>
         <strong>{message.from ? name(message.from) : 'You'}</strong>
-        <span className="destination"> to {message.to ? name(message.to) : 'all sessions'} · {new Date(message.created * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</span>
-        {!message.from && message.to === session.id && <span className={`delivery ${message.acks?.includes(session.id) ? 'is-delivered' : 'is-waiting'}`}>
+        <span className="destination"> to {message.to ? name(message.to)
+          : message.recipients === undefined || message.recipients.length ? 'all sessions' : 'the board'} · {new Date(message.created * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</span>
+        {!message.from && (message.to === session.id || message.recipients?.includes(session.id)) && <span className={`delivery ${message.acks?.includes(session.id) ? 'is-delivered' : 'is-waiting'}`}>
           {message.acks?.includes(session.id) ? 'Delivered' : 'Waiting · not picked up yet'}</span>}
         <Markdown text={message.text}/>
       </li>)}</ol>
@@ -472,7 +473,8 @@ function App() {
       }}/>}
     {compose !== undefined && <Compose recipient={compose} name={name(compose ?? undefined)} close={() => setCompose(undefined)} refresh={() => {refresh.current(); setFeedback({text: 'Message sent.', error: false});}}/>}
     {conversation && <Conversation session={state?.sessions[conversation.id] ?? conversation} close={() => setConversation(undefined)} name={name}
-      thread={Object.values(state?.messages ?? {}).filter(message => message.to === conversation.id || message.from === conversation.id)
+      thread={Object.values(state?.messages ?? {}).filter(message => message.to === conversation.id || message.from === conversation.id
+          || message.recipients?.includes(conversation.id))
         .sort((first, second) => first.created - second.created)}
       sent={() => refresh.current()}/>}
   </div>;

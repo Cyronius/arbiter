@@ -63,6 +63,7 @@ class Manifest:
     transcript: str = ""             # "module:object" for the local transcript reader
     peer_delivery: str = ""          # "module:callable" for immediate message delivery
     shared_host: str = ""             # "module:object" for shared process liveness polling
+    coordination_delivery: str = ""  # "module:callable" for delivery attributed to an Arbiter peer
 
     def __post_init__(self):
         if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", self.id) or self.id in RESERVED:
@@ -136,9 +137,9 @@ def component(reference):
     return getattr(import_module(module), name)
 
 
-def peer_delivery(vendor):
+def peer_delivery(vendor, *, coordination=False):
     found = manifest(vendor, "attached")
-    return component(found.peer_delivery) if found else None
+    return component(found.coordination_delivery if coordination else found.peer_delivery) if found else None
 
 
 def shared_hosts():
@@ -198,6 +199,7 @@ register(Manifest(
     id="codex", title="Codex", mode="attached", binding="hooks", id_pattern=UUID, version_range="codex >=0.167",
     resume=("codex", "resume", "{id}"), transcript="arbiter.transcripts:CODEX",
     peer_delivery="arbiter.codex_app:deliver_message", shared_host="arbiter.codex_app:SharedHost",
+    coordination_delivery="arbiter.codex_app:deliver_coordination",
     capabilities=frozenset({"session.attach", "session.multi-conversation", "delivery.plugin-event", "delivery.cli",
                             "request.permission", "request.attention", "transcript.log"})))
 register(Manifest(
@@ -208,7 +210,7 @@ register(Manifest(
 register(Manifest(
     id="claude", title="Claude Code", mode="attached", binding="hooks", id_pattern=UUID, version_range="claude >=2.1.319",
     resume=("claude", "--resume", "{id}"), transcript="arbiter.transcripts:CLAUDE",
-    peer_delivery="arbiter.peer:deliver_message",
+    peer_delivery="arbiter.peer:deliver_message", coordination_delivery="arbiter.peer:deliver_coordination",
     capabilities=frozenset({"session.attach", "session.multi-conversation", "delivery.plugin-event", "delivery.cli",
                             "delivery.peer-socket", "request.permission", "request.elicitation", "request.attention",
                             "transcript.log"})))

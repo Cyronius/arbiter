@@ -295,6 +295,7 @@ def run_agent(args, client=None, registered=None):
         conversation()
         adapter.start()
         last_poll = 0
+        observed_idle = False
         while True:
             try:
                 msg = adapter.t.incoming.get(timeout=.2)
@@ -352,7 +353,7 @@ def run_agent(args, client=None, registered=None):
             if s["state"] not in {"paused", "waiting", "draining"}:
                 for m in inbox["messages"]:
                     if m["id"] not in sent_messages:
-                        if m["from"] is None and m["to"] == sid and s.get("completion_checked"):
+                        if m["from"] is None and m["to"] == sid and (s.get("completion_checked") or s.get("idle_check_sent")):
                             client.action("hook", session=sid, new_task=True)
                         if m.get("terminal_input") and m["from"] is None:
                             adapter.message(m["text"])
@@ -367,6 +368,9 @@ def run_agent(args, client=None, registered=None):
                     check = client.action("hook", session=sid, turn_completed=True)
                     if check.get("follow_up"):
                         adapter.message(check["follow_up"])
+            if adapter.done != observed_idle:
+                client.action("hook", session=sid, turn_stopped=adapter.done, turn_started=not adapter.done)
+                observed_idle = adapter.done
     except KeyboardInterrupt:
         failed = cancelled = True
         client.action("cancelling", session=sid)

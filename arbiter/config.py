@@ -18,7 +18,8 @@ DEFAULTS = {
     "measure": {"noise_core_pct": 50, "quiet_pct": 15, "quiet_seconds": 3, "quiet_timeout_s": 120},
     "resource": {},
     "operator": {"provider": "", "model": "", "command": [], "instructions": "",
-                 "approve_inbox": False, "manage_resources": False, "reply_messages": False, "review_status": False},
+                 "approve_inbox": False, "request_updates": False, "promote_waiting": False,
+                 "reply_messages": False, "review_status": False, "idle_check_minutes": 0},
     # What Arbiter does with a prompt or question a session would put to its user: see answers.py.
     "answers": answers.DEFAULTS,
     # Third-party vendor bindings run code in Arbiter's processes, so each one is named here first.
@@ -53,6 +54,18 @@ cpu_busy_pct = 95
 # A process outside a --measure run using more than this % of one core makes it NOISY.
 noise_core_pct = 50
 """
+
+
+def migrate(data: dict) -> dict:
+    """Map the former combined queue setting onto its two successors."""
+    operator = data.get("operator")
+    if isinstance(operator, dict) and "manage_resources" in operator:
+        operator = dict(operator)
+        legacy = operator.pop("manage_resources")
+        operator.setdefault("request_updates", legacy)
+        operator.setdefault("promote_waiting", legacy)
+        data = {**data, "operator": operator}
+    return data
 
 
 def path() -> Path:
@@ -91,8 +104,12 @@ def validate_operator(operator: dict) -> None:
         raise ValueError("operator.command must be an array of nonempty strings")
     if operator["provider"] == "command" and not command:
         raise ValueError("operator.command is required for the command provider")
-    if any(type(operator[key]) is not bool for key in ("approve_inbox", "manage_resources", "reply_messages", "review_status")):
+    if any(type(operator[key]) is not bool for key in ("approve_inbox", "request_updates", "promote_waiting",
+                                                       "reply_messages", "review_status")):
         raise ValueError("operator policy settings must be boolean")
+    minutes = operator.get("idle_check_minutes", 0)
+    if type(minutes) is not int or not 0 <= minutes <= 1440:
+        raise ValueError("operator.idle_check_minutes must be an integer from 0 to 1440")
 
 
 def validate(cfg: dict) -> dict:
@@ -132,7 +149,7 @@ def load(file: Path | None = None) -> dict:
         data = tomllib.loads(file.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         data = {}
-    return validate(merge(DEFAULTS, data))
+    return validate(merge(DEFAULTS, migrate(data)))
 
 
 class Config:
@@ -141,7 +158,7 @@ class Config:
     def __init__(self, file: Path | None = None, data: dict | None = None):
         self.file = file
         self.stamp = None
-        self.data = validate(merge(DEFAULTS, data)) if data is not None else DEFAULTS
+        self.data = validate(merge(DEFAULTS, migrate(data))) if data is not None else DEFAULTS
         self.error = None
         self.fixed = data is not None
         self.patterns: dict[str, re.Pattern] = {}

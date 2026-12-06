@@ -138,7 +138,7 @@ class Hook:
         if e == "PreToolUse":
             command = command_of(self.data.get("tool_input"))
             if command is None:
-                return respond(self.provider, e, context=inbox_text(self.ask(collect=True).get("inbox")))
+                return respond(self.provider, e, context=inbox_text(self.ask(collect=True, turn_started=not self.managed).get("inbox")))
             return self.guard(command)
         if e == "PermissionRequest":
             # A managed child's prompts reach Arbiter through its supervisor instead.
@@ -153,12 +153,17 @@ class Hook:
                 self.ask(attention={"kind": kind, "key": "notification-" + kind, "detail": detail})
             return None
         if e == "PostToolUse":
-            extra = {} if self.managed else {"resolve": prompt_key(self.data)}
+            extra = {} if self.managed else {"resolve": prompt_key(self.data), "turn_started": True}
             return respond(self.provider, e, context=inbox_text(self.ask(collect=True, **extra).get("inbox")))
         if e == "UserPromptSubmit":
-            return respond(self.provider, e, context=inbox_text(self.ask(collect=True, settled=True, new_task=not self.managed).get("inbox")))
+            prompt = self.data.get("prompt")
+            relay = (self.provider == "claude" and isinstance(prompt, str)
+                     and prompt.startswith('<cross-session-message from-name="Arbiter relay">'))
+            return respond(self.provider, e, context=inbox_text(self.ask(collect=True, settled=True,
+                           turn_started=not self.managed, new_task=not self.managed and not relay).get("inbox")))
         if e == "Stop":
-            out = self.ask(collect=True, settled=True, turn_completed=not self.managed and not self.data.get("stop_hook_active"))
+            out = self.ask(collect=True, settled=True, turn_stopped=not self.managed,
+                           turn_completed=not self.managed and not self.data.get("stop_hook_active"))
             text = "\n\n".join(filter(None, [inbox_text(out.get("inbox")), out.get("follow_up")]))
             if not text and out.get("state") == "draining" and not self.data.get("stop_hook_active"):
                 text = ("[Arbiter] A pause was requested for this session. If any resource-using commands are still running "
@@ -189,7 +194,7 @@ class Hook:
         return None
 
     def guard(self, command: str) -> dict | None:
-        out = self.ask(command=command, collect=True)
+        out = self.ask(command=command, collect=True, turn_started=not self.managed)
         notes = [inbox_text(out.get("inbox"))]
         verdict = out.get("guard") or {"decision": "allow"}
         budget = float(verdict.get("wait_inline_s", 0))

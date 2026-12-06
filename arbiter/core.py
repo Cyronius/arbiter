@@ -20,7 +20,7 @@ from .config import Config, phase_guidance, validate_operator, validate_phase_mi
 from .system import Probe, boot
 
 TERMINAL = {"finished", "failed"}
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 PRUNE_INTERVAL = 600
 DISK_INTERVAL = 15
 QUEUE_PROTECTION_S = 30
@@ -30,7 +30,8 @@ COMPLETION_CHECK = ("Review the user’s latest request and your progress. If au
                     "step now. If you have finished, the user asked you to stop, or you need a decision, stop here.")
 STALE_CHECK_TIMEOUT_S = 60
 STALE_CHECK_COOLDOWN_S = 300
-OPERATOR_FIELDS = ("provider", "model", "manage_resources", "approve_inbox", "reply_messages", "review_status", "instructions")
+OPERATOR_FIELDS = ("provider", "model", "request_updates", "promote_waiting", "approve_inbox", "reply_messages",
+                   "review_status", "idle_check_minutes", "instructions")
 SCHEDULER_SWITCHES = ("auto_approve_inbox", "preserve_interactivity")
 ACTIVE = {"requested", "granted", "suspended"}
 OBSERVED_PARAMS_LIMIT = 30000  # the same bound as an approval's params
@@ -43,6 +44,10 @@ ATTENTION_KINDS = {"permission", "input"}
 
 def ident(prefix: str) -> str:
     return prefix + "_" + uuid.uuid4().hex[:12]
+
+
+def message_recipients(message: dict) -> tuple | list:
+    return (message["to"],) if message["to"] else message.get("recipients", ())
 
 
 def number(value: Any, name: str, low: float = 0, high: float = 1e9) -> float:
@@ -78,6 +83,7 @@ class Store:
                  initial_telemetry: dict | None = None):
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
+        self.delivering_messages: dict[tuple[str, str], float] = {}
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         if str(path) != ":memory:":
             fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -169,6 +175,18 @@ class Store:
             # because a recovery claim copies its predecessor's capabilities.
             for s in state["sessions"].values():
                 s["capabilities"] = bindings.upgrade(s.get("capabilities", []))
+        if version < 5:
+            # 4 -> 5: the combined manage_resources setting split into request_updates and promote_waiting.
+            def split_operator(fields):
+                if "manage_resources" in fields:
+                    legacy = fields.pop("manage_resources")
+                    fields.setdefault("request_updates", legacy)
+                    fields.setdefault("promote_waiting", legacy)
+            if isinstance(state.get("operator_settings"), dict):
+                split_operator(state["operator_settings"])
+            for preset in state.get("operator_presets", []):
+                if isinstance(preset.get("settings"), dict):
+                    split_operator(preset["settings"])
         state["schema_version"] = SCHEMA_VERSION
 
     def emit(self, event_type: str, actor: str | None = None, **body) -> None:
@@ -463,8 +481,13 @@ class Store:
             out["request"] = self.hook_request(s, d, now)
             if out["request"].get("approval"):
                 d = {k: v for k, v in d.items() if k != "attention"}  # the approval marks the session instead
-        if d.get("new_task") and s.pop("completion_checked", None):
-            self.emit("session.completion_rearmed", s["id"])
+        if d.get("new_task"):
+            if s.pop("completion_checked", None):
+                self.emit("session.completion_rearmed", s["id"])
+            if s.pop("idle_check_sent", None):
+                self.emit("session.idle_check_rearmed", s["id"])
+        if d.get("new_task") or d.get("turn_started"):
+            self.record_turn_start(s)
         if (d.get("turn_completed") and s.get("completion_check") and not s.get("completion_checked")
                 and s["state"] == "running" and not s.get("attention") and not s.get("report_details", {}).get("blocker")
                 and not any(a["session"] == s["id"] and a["state"] == "pending" for a in self.state["approvals"].values())):
@@ -483,8 +506,25 @@ class Store:
             out["guard"] = self.guard(s, str(d["command"])[:20000])
         if d.get("collect"):
             out["inbox"] = self.collect(s, now)
+        inbox = out.get("inbox", {})
+        if (d.get("turn_stopped", d.get("turn_completed")) and s["kind"] in bindings.vendors() and s["state"] == "running"
+                and not out.get("follow_up") and not inbox.get("commands") and not inbox.get("messages")
+                and "idle_since" not in s):
+            s["idle_since"] = now
+            self.emit("session.idle", s["id"])
+        if "transport.plugin-rpc" in s["capabilities"]:
+            if d.get("claim_message") is True and s["state"] == "running":
+                out["message"] = self.claim_plugin_message(s)
+            if d.get("release_message"):
+                self.delivering_messages.pop((text(d["release_message"], "message", 40), s["id"]), None)
         out["state"] = s["state"]
         return out
+
+    def record_turn_start(self, session: dict, before: float | None = None) -> None:
+        idle_since = session.get("idle_since")
+        if idle_since is not None and (before is None or idle_since <= before):
+            del session["idle_since"]
+            self.emit("session.active", session["id"])
 
     def hook_attention(self, s: dict, d: dict, now: float) -> None:
         """Track provider prompts that wait on a person in the session's own terminal."""
@@ -597,7 +637,7 @@ class Store:
                 commands.append(copy.deepcopy(c))
         messages = []
         for m in self.state["messages"].values():
-            if m["from"] != s["id"] and m["to"] in {None, s["id"]} and s["id"] not in m["acks"] and m["created"] >= s["created"]:
+            if self.message_unread(m, s["id"]) and m["created"] >= s["created"]:
                 m["acks"].append(s["id"])
                 self.emit("message.acknowledged", s["id"], message=m["id"], via="hook")
                 messages.append(dict(copy.deepcopy(m), sender=self.who(m["from"]) if m["from"] else "Arbiter"))
@@ -612,6 +652,7 @@ class Store:
         self.gpu_pressure = d.get("gpu_pressure", self.gpu_pressure)
         self.config.refresh()
         mono = time.monotonic()
+        self.delivering_messages = {key: deadline for key, deadline in self.delivering_messages.items() if deadline > mono}
         for s in list(self.state["sessions"].values()):
             if s["state"] in TERMINAL:
                 continue
@@ -1224,24 +1265,52 @@ class Store:
         mid = ident("m")
         m = {"id": mid, "from": sender, "to": recipient, "topic": text(d.get("topic", "general"), "topic", 100),
              "text": text(d.get("text"), "message"), "reply_to": reply, "created": now, "acks": []}
+        if recipient is None:
+            # The operator (and its automated "arbiter" notes) can address every session.
+            # A session posting without a recipient is writing on the shared board;
+            # waking every other session there caused coordination storms, so its
+            # recipient list stays empty.
+            m["recipients"] = [] if sender not in (None, "arbiter") else [
+                s["id"] for s in self.state["sessions"].values()
+                if s["id"] != sender and s["state"] not in TERMINAL]
         self.state["messages"][mid] = m
         self.emit("message.sent", sender, **m)
         return m
 
     def _g_peer_delivered(self, d: dict, now: float) -> dict:
-        """Record that the board delivered an operator message straight into a Claude session."""
+        """Record that the binding accepted delivery to a conversation."""
         m = self.state["messages"].get(d.get("message"))
         sid = d.get("session")
-        if not m or m["to"] != sid or m["from"] is not None:
-            raise ValueError("unknown operator message")
+        if not m or sid not in message_recipients(m) or m["from"] == sid:
+            raise ValueError("unknown direct message")
         if sid not in m["acks"]:
             m["acks"].append(sid)
             self.emit("message.acknowledged", sid, message=m["id"], via=text(d.get("via", "peer"), "via", 40))
+        if d.get("started_at") is not None and sid in self.state["sessions"]:
+            self.record_turn_start(self.session(sid), d["started_at"])
         return m
+
+    def message_unread(self, m: dict, sid: str) -> bool:
+        return (m["from"] != sid and self.message_addressed_to(m, sid) and sid not in m["acks"]
+                and self.delivering_messages.get((m["id"], sid), 0) <= time.monotonic())
+
+    def message_addressed_to(self, message: dict, sid: str) -> bool:
+        if message["to"] is None and "recipients" not in message:
+            return True  # broadcasts written before recipient lists were introduced
+        return sid in message_recipients(message)
+
+    def claim_plugin_message(self, s: dict) -> dict | None:
+        """Reserve a direct message while the attached plugin submits its prompt."""
+        sid = s["id"]
+        for m in self.state["messages"].values():
+            if sid in message_recipients(m) and self.message_unread(m, sid):
+                self.delivering_messages[m["id"], sid] = time.monotonic() + 30
+                return dict(m, sender=self.who(m["from"]) if m["from"] else "Arbiter")
+        return None
 
     def _a_ack_message(self, s: dict, d: dict, now: float) -> dict:
         m = self.state["messages"].get(d.get("message"))
-        if not m or (m["to"] and m["to"] != s["id"]):
+        if not m or not self.message_addressed_to(m, s["id"]):
             raise ValueError("unknown message for recipient")
         if s["id"] not in m["acks"]:
             m["acks"].append(s["id"])
@@ -1526,16 +1595,16 @@ class Store:
             pending.clear()
             return
         for key, event in list(pending.items()):
+            session = self.state["sessions"].get(event["session"])
             if event["action"] == "reply_message":
-                session = self.state["sessions"].get(event["session"])
                 if not replies or not session or session["state"] in TERMINAL:
                     del pending[key]
-            elif not statuses or event["session"] not in self.state["sessions"]:
+            elif not statuses or not operator.reviewable_status(session):
                 del pending[key]
 
         affected = set()
         for _, kind, sid, body in self.pending:
-            if statuses and sid in self.state["sessions"]:
+            if statuses and operator.reviewable_status(self.state["sessions"].get(sid)):
                 affected.add(sid)
             if replies and kind == "message.sent":
                 message = json.loads(body)
@@ -1556,7 +1625,8 @@ class Store:
                         or old.get("report_details", {}) != current.get("report_details", {})):
                 # Keep the latest update from each session while a review is in flight.
                 pending["status/" + sid] = {"action": "flag_status", "session": sid, "change": ident("e"),
-                                            "state": current["state"],
+                                            "state": current["state"], "kind": current["kind"],
+                                            "name": current["name"], "parent": current.get("parent"),
                                             "status": current["status"][:1000],
                                             **{k: v[:500] for k, v in current.get("report_details", {}).items()}}
 
@@ -1570,7 +1640,8 @@ class Store:
         policy = self.operator_policy()
         return {**{key: policy[key] for key in OPERATOR_FIELDS},
                 **{key: self.scheduler_switch(key) for key in SCHEDULER_SWITCHES},
-                "presets": self.state.get("operator_presets", []),
+                "presets": [{**p, "settings": {"idle_check_minutes": 0, **p["settings"]}}
+                            for p in self.state.get("operator_presets", [])],
                 "preferred_phase_minutes": self.preferred_phase_minutes(), "custom_command": bool(policy["command"]),
                 "overridden": any(key in self.state for key in ("operator_settings", "scheduler_settings", "preferred_phase_minutes"))}
 
@@ -1586,7 +1657,7 @@ class Store:
                 raise ValueError("Give each preset a distinct name")
             names.add(name.casefold())
             fields = preset["settings"]
-            if not isinstance(fields, dict) or set(fields) != set(OPERATOR_FIELDS) or not fields["provider"]:
+            if not isinstance(fields, dict) or set(fields) | {"idle_check_minutes"} != set(OPERATOR_FIELDS) or not fields["provider"]:
                 raise ValueError("A preset needs a provider and its operator settings")
             # Presets reference a locally configured runner by provider name. A runner
             # removed from the file can still be kept in the library until it is restored.
@@ -1595,7 +1666,7 @@ class Store:
     def _g_save_settings(self, d: dict, now: float) -> dict:
         before = self.board_settings()
         expected = d.get("expected")
-        defaults = {"reply_messages": False, "review_status": False, "instructions": "", "presets": [],
+        defaults = {"reply_messages": False, "review_status": False, "idle_check_minutes": 0, "instructions": "", "presets": [],
                     **dict.fromkeys(SCHEDULER_SWITCHES, False)}
         if isinstance(expected, dict):
             expected = {**defaults, **{k: v for k, v in expected.items() if k != "interval_s"}}
@@ -1626,7 +1697,7 @@ class Store:
             if values["preferred_phase_minutes"] != before["preferred_phase_minutes"]:
                 self.state["preferred_phase_minutes"] = values["preferred_phase_minutes"]
         if self.preferred_phase_minutes() != before["preferred_phase_minutes"]:
-            self.post_message(None, {"topic": "reservation", "text": phase_guidance(self.preferred_phase_minutes())}, now)
+            self.post_message("arbiter", {"topic": "reservation", "text": phase_guidance(self.preferred_phase_minutes())}, now)
         self.emit("settings.changed")
         return self.board_settings()
 
@@ -1653,6 +1724,10 @@ class Store:
         elif action == "reply_message":
             self.live(sid)
             self.post_message("arbiter", {"to": sid, "reply_to": choice, "topic": candidate["topic"], "text": reason}, now)
+        elif action == "check_idle":
+            self.live(sid)["idle_check_sent"] = True
+            self.post_message("arbiter", {"to": sid, "topic": "status",
+                                         "text": "Are you still working on the current task, or are you waiting for a decision? Please report your status."}, now)
         self.state["operator_events"].pop(choice, None)
         decision = {"action": action, "target": choice, "session": sid, "reason": reason,
                     "provider": policy["provider"], "model": policy["model"], "created": now}
@@ -1925,7 +2000,7 @@ class Store:
                     agent = self.session(self.family(owner))
                     if (agent["kind"] in bindings.vendors() and agent["state"] not in TERMINAL
                             and self.family(self.session(r["session"])) != agent["id"]):
-                        self.post_message(None, {"to": agent["id"], "topic": "reservation",
+                        self.post_message("arbiter", {"to": agent["id"], "topic": "reservation",
                             "text": f"{self.who(r['session'])} is waiting on {self.describe(h)}. Finish this phase at the next safe "
                                     "checkpoint, release its resources, and queue the next phase separately."}, now)
                         h["handoff_requested"] = True
@@ -2000,4 +2075,4 @@ class Store:
             self.session(sid)
             return copy.deepcopy({
                 "commands": [c for c in self.state["commands"].values() if c["session"] == sid and c["state"] in {"pending", "delivered", "unanswered"}],
-                "messages": [m for m in self.state["messages"].values() if m["from"] != sid and m["to"] in {None, sid} and sid not in m["acks"]]})
+                "messages": [m for m in self.state["messages"].values() if self.message_unread(m, sid)]})

@@ -27,7 +27,7 @@ The input object accepts the fields listed for each tool. Quoted IDs are opaque 
 | `release` | `reservation` string | | `{ "ok": true }`. Use the ID returned by `reserve`. |
 | `inbox` | | | Object with `commands` and `messages` arrays. Pass `{}` as arguments. |
 | `checkpoint` | `safe` boolean, `status` string | | `{ "state": "running", "message": "Resumed; resource bundle reacquired" }` after resume and readmission. |
-| `message` | `text` string | `to`, `topic`, `reply_to` strings | Message record with its new `id`. Omit `to` for a broadcast or use `arbiter` for the operator inbox. The default topic is `general`. |
+| `message` | `text` string | `to`, `topic`, `reply_to` strings | Message record with its new `id`. Omit `to` to post on the shared board without waking other sessions; the operator's broadcast UI still reaches everyone. Use `arbiter` as `to` for the operator inbox. The default topic is `general`. |
 | `ack_message` | `message` string | | `{ "ok": true }`. Repeating the acknowledgement is safe. |
 | `finish` | `status` string, `safe` boolean | `failed` boolean | `{ "ok": true }`. Available to external MCP sessions. Agent supervisors or lifecycle hooks end their own registrations. |
 
@@ -40,7 +40,7 @@ Use nonempty status and message text. `cpu` is a scheduling weight and `memory_m
 - `checkpoint` requires a pending pause, or an already-paused session retrying the same operation. Arbiter suspends the bundle and acknowledges the pause. It returns from MCP once the session is running again. If the original call times out and a replay reports that there is no pending pause, reconcile the session state before starting work.
 - Keep transport delivery, model acknowledgement, and successful work separate. An adapter can record that it handed off a command. `report` acknowledges a status command, `checkpoint` acknowledges a pause, and `ack_message` confirms that a message was read.
 
-An inbox command includes `id`, `action`, `state`, `reason`, and `deadline` in Unix seconds. Act on `status` and `pause`. The same command may appear until acknowledged or closed. An inbox message includes `id`, `from`, `to`, `topic`, `text`, and `reply_to`. A null `from` represents Arbiter or its operator. A null `to` represents a broadcast. A direct MCP inbox read leaves messages available until acknowledgement. Hook delivery records receipt when it collects the inbox.
+An inbox command includes `id`, `action`, `state`, `reason`, and `deadline` in Unix seconds. Act on `status` and `pause`. The same command may appear until acknowledged or closed. An inbox message includes `id`, `from`, `to`, `topic`, `text`, and `reply_to`. A null `from` represents the operator. For messages with a null `to`, `recipients` lists the sessions addressed at send time. Arbiter delivers to each of them and tracks acknowledgement separately. An empty `recipients` list is a shared-board post from a session: it does not wake other sessions. A direct MCP inbox read leaves messages available until acknowledgement. Hook delivery records receipt when it collects the inbox.
 
 ### Stdio wire format
 
@@ -103,6 +103,8 @@ The HTTP result is the action's JSON return value. The server returns `{"error":
 An operator can call `start_agent` with `provider` (from `managed_providers` in the operator snapshot), `cwd` (an existing absolute directory), `prompt` and `request_id` (a UUID). The optional fields are `model`, `name` and boolean `completion_check`. The response `{"id":"s_example"}` identifies the registered session. Reuse the request UUID when retrying the same submission. A worker launches the provider after scheduler admission. Inspect the session for its subsequent status and provider conversation ID.
 
 The operator can enable or disable a session’s end-of-turn check with `completion_check` and `{session, enabled}`. Attached adapters send `new_task: true` on a user prompt and `turn_completed: true` at a successful stop through the existing `hook` action. Deliver a returned `follow_up` as a continuation. Send these signals for the root conversation only. Keep the check disarmed for the continuation it produced. Managed sessions use their supervisor for this exchange.
+
+Through `hook`, `turn_started: true` clears the observed idle time, and `turn_stopped: true` marks an open session idle once the turn stops without a queued continuation. The operator's `idle_check_minutes` setting makes a direct check-in eligible after that interval. A real user prompt can rearm it with `new_task: true`.
 
 For a CLI or HTTP whole-machine measurement (`measure: true` in a reservation), the maximum ETA is 600 seconds. The granted reservation has an absolute Unix `measure_until` deadline. On expiry an active job keeps its explicitly requested resources and the reservation carries `measure_expired: true`. A queued measurement stops protecting idle capacity after 600 seconds.
 
@@ -168,4 +170,4 @@ For a managed binding, set `runtime` to `module:Class`. The supervisor construct
 | `withdrawn` | Optional list of vendor request IDs withdrawn since the last message. The supervisor consumes and clears it. |
 | `exit_error(code)`, `cleanup()` | Describe failure on exit or return `None` for a clean exit. Remove runtime-owned temporary files at shutdown. |
 
-Optional binding fields include `resume` for the vendor's terminal argv template, `transcript` for a [local reader](../arbiter/transcripts.py), and `peer_delivery` and `shared_host` for attached integrations with direct delivery or a shared process. Add tests for ID validation, scoped authorization, delivery and acknowledgement, permission responses, and teardown. The [OpenCode tests](../tests/test_opencode.py) exercise both managed and attached bindings.
+Optional binding fields include `resume` for the vendor's terminal argv template, `transcript` for a [local reader](../arbiter/transcripts.py), and `shared_host` for attached integrations with a shared process. Attached bindings can provide `peer_delivery(session, text)` for direct operator input and `coordination_delivery(session, text)` for direct messages carrying Arbiter sender attribution. Both return a delivery method when the provider accepts the handoff, or leave the message in the inbox by returning `None` or raising `DeliveryUnavailable`. Add tests for ID validation, scoped authorization, delivery and acknowledgement, permission responses, and teardown. The [OpenCode tests](../tests/test_opencode.py) exercise both managed and attached bindings.

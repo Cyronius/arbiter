@@ -142,13 +142,16 @@ class HTTPMCPTests(unittest.TestCase):
     # Traces: OPERATOR-BOARD-SETTINGS
     def test_operator_settings_are_scoped_durable_and_can_follow_config_again(self):
         original = self.client.snapshot()["settings"]
-        fields = {k: original[k] for k in ("provider", "model", "approve_inbox", "manage_resources", "preferred_phase_minutes")}
-        fields.update(provider="pi", model="test-model", manage_resources=True, preferred_phase_minutes=30)
+        fields = {k: original[k] for k in ("provider", "model", "approve_inbox", "request_updates",
+                                           "promote_waiting", "preferred_phase_minutes")}
+        fields.update(provider="pi", model="test-model", request_updates=True, promote_waiting=True,
+                      preferred_phase_minutes=30, idle_check_minutes=60)
         request = {"action": "save_settings", "data": {"expected": original, "settings": fields}}
         token = self.store.state["sessions"][self.session()]["token"]
         self.assertEqual(self.client.exchange("/api/action", request, token=token)[0], 403)
         saved = self.client.request("/api/action", request)
         self.assertEqual(self.store.operator_policy()["model"], "test-model")
+        self.assertEqual(saved["idle_check_minutes"], 60)
         self.assertTrue(saved["overridden"])
         self.assertEqual(self.client.exchange("/api/action", request)[0], 400)
         self.store.db.close()

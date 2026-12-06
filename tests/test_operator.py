@@ -17,7 +17,8 @@ class OperatorTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.store = Store(Path(directory.name) / "state.db", config=Config(data={"operator": {
-            "provider": "command", "command": [sys.executable], "approve_inbox": True, "manage_resources": True,
+            "provider": "command", "command": [sys.executable], "approve_inbox": True,
+            "request_updates": True, "promote_waiting": True,
         }}))
         self.addCleanup(self.store.db.close)
         self.policy = self.store.config["operator"]
@@ -67,6 +68,21 @@ class OperatorTests(unittest.TestCase):
         self.assertNotIn(reservation, candidates(self.store.state, self.policy, time.time()))
 
     # Traces: OPERATOR-MODEL-RUNNER
+    def test_holder_updates_and_promotions_are_independent(self):
+        owner = self.create_session("owner")
+        waiter = self.create_session("waiter")
+        self.store.apply("reserve", {"session": owner, "exclusive": ["gpu"]})
+        reservation = self.store.apply("reserve", {"session": waiter, "exclusive": ["gpu"]})["id"]
+        self.store.state["reservations"][reservation]["created"] -= 40
+        promote_only = dict(self.policy, request_updates=False, promote_waiting=True)
+        choices = candidates(self.store.state, promote_only, time.time())
+        self.assertIn(reservation, choices)
+        self.assertNotIn(owner, choices)
+        update_only = dict(self.policy, request_updates=True, promote_waiting=False)
+        choices = candidates(self.store.state, update_only, time.time())
+        self.assertIn(owner, choices)
+        self.assertNotIn(reservation, choices)
+
     def test_custom_model_runner_and_strict_output(self):
         script = ("import os, sys, time;"
                   "assert not any(k.startswith('ARBITER_') for k in os.environ);"
@@ -82,8 +98,8 @@ class OperatorTests(unittest.TestCase):
     def test_model_free_settings_and_preset_library(self):
         before = self.store.board_settings()
         fields = {k: v for k, v in before.items() if k not in {"custom_command", "overridden"}}
-        model = {k: self.policy[k] for k in ("provider", "model", "approve_inbox", "manage_resources",
-                                             "reply_messages", "review_status", "instructions")}
+        model = {k: self.policy[k] for k in ("provider", "model", "approve_inbox", "request_updates",
+                                             "promote_waiting", "reply_messages", "review_status", "instructions")}
         model["instructions"] = "Prefer interactive builds."
         presets = [{"name": "Interactive", "settings": model}]
         fields.update(provider="", auto_approve_inbox=True, preserve_interactivity=True, presets=presets)
@@ -106,7 +122,54 @@ class OperatorTests(unittest.TestCase):
         self.assertEqual(saved, self.store.board_settings())
         reset = self.store.apply("save_settings", {"expected": saved, "settings": None})
         self.assertFalse(reset["auto_approve_inbox"])
-        self.assertEqual(reset["presets"], presets)
+        self.assertEqual(reset["presets"], [{"name": "Interactive", "settings": {**model, "idle_check_minutes": 0}}])
+
+    def test_idle_check_uses_turns_and_sends_once_until_a_new_user_task(self):
+        sid = self.store.apply("attach", {"provider": "codex", "external_id": "11111111-1111-1111-1111-111111111111"})["id"]
+        key = "idle/" + sid
+        idle_since = time.time() - 3600
+        with patch("arbiter.core.time.time", return_value=idle_since):
+            self.store.apply("hook", {"session": sid, "turn_stopped": True})
+        self.assertNotIn(key, candidates(self.store.state, self.policy, idle_since + 3600))
+        self.policy["idle_check_minutes"] = 60
+        self.store.apply("heartbeat", {"session": sid})
+        self.assertNotIn(key, candidates(self.store.state, self.policy, idle_since + 3599))
+        choices = candidates(self.store.state, self.policy, idle_since + 3600)
+        self.assertEqual(choices[key]["idle_since"], idle_since)
+
+        self.store.apply("hook", {"session": sid, "new_task": True})
+        with self.assertRaisesRegex(ValueError, "candidate changed"):
+            self.choose(key, choices)
+        with patch("arbiter.core.time.time", return_value=idle_since):
+            self.store.apply("hook", {"session": sid, "turn_stopped": True})
+        choices = candidates(self.store.state, self.policy, idle_since + 3600)
+        self.assertEqual(self.choose(key, choices)["action"], "check_idle")
+        message, = self.store.inbox(sid)["messages"]
+        self.assertEqual((message["from"], message["to"], message["topic"]), ("arbiter", sid, "status"))
+
+        with patch("arbiter.core.time.time", return_value=idle_since):
+            self.store.apply("hook", {"session": sid, "turn_started": True})
+            self.store.apply("hook", {"session": sid, "turn_stopped": True})
+        self.assertNotIn(key, candidates(self.store.state, self.policy, idle_since + 7200))
+        with patch("arbiter.core.time.time", return_value=idle_since):
+            self.store.apply("hook", {"session": sid, "new_task": True})
+            self.store.apply("hook", {"session": sid, "turn_stopped": True})
+        self.assertIn(key, candidates(self.store.state, self.policy, idle_since + 3600))
+
+    def test_idle_check_skips_sessions_with_pending_approval_or_live_jobs(self):
+        sid = self.store.apply("register", {"name": "worker", "kind": "claude"})["id"]
+        self.policy["idle_check_minutes"] = 1
+        self.store.apply("hook", {"session": sid, "turn_stopped": True})
+        key = "idle/" + sid
+        now = time.time() + 60
+        self.assertIn(key, candidates(self.store.state, self.policy, now))
+        req = self.store.apply("approval_request", {"session": sid, "method": "hook/PermissionRequest", "params": {}})
+        self.assertNotIn(key, candidates(self.store.state, self.policy, now))
+        self.store.apply("approval_cancel", {"session": sid, "approval": req["id"]})
+        job = self.store.apply("register", {"name": "child", "kind": "job", "parent": sid})["id"]
+        self.assertNotIn(key, candidates(self.store.state, self.policy, now))
+        self.store.apply("finish", {"session": job, "safe": True})
+        self.assertIn(key, candidates(self.store.state, self.policy, now))
 
     # Traces: OPERATOR-MESSAGES
     def test_incoming_messages_trigger_threaded_replies_without_an_echo(self):
@@ -156,6 +219,25 @@ class OperatorTests(unittest.TestCase):
         self.assertEqual(self.store.state["operator_events"][key]["state"], "finished")
 
     # Traces: OPERATOR-MESSAGES
+    def test_status_review_distinguishes_command_exit_from_its_agent(self):
+        self.policy["review_status"] = True
+        owner = self.store.apply("register", {"name": "agent", "kind": "claude"})["id"]
+        job = self.store.apply("register", {"name": "upload", "kind": "job", "parent": owner})["id"]
+        key = "status/" + job
+        self.store.apply("report", {"session": job, "status": "Uploading"})
+        previous = candidates(self.store.state, self.policy, time.time())
+        self.assertEqual((previous[key]["kind"], previous[key]["parent"]), ("job", owner))
+        self.store.apply("finish", {"session": job, "safe": True, "returncode": 0})
+        self.assertNotIn(key, candidates(self.store.state, self.policy, time.time()))
+        with self.assertRaisesRegex(ValueError, "candidate changed"):
+            self.choose(key, previous)
+        self.assertEqual(self.store.state["sessions"][owner]["state"], "running")
+
+        failed = self.store.apply("register", {"name": "retry upload", "kind": "job", "parent": owner})["id"]
+        self.store.apply("finish", {"session": failed, "safe": True, "failed": True, "returncode": 1})
+        event = candidates(self.store.state, self.policy, time.time())["status/" + failed]
+        self.assertEqual((event["kind"], event["parent"], event["state"]), ("job", owner, "failed"))
+
     def test_message_can_reopen_a_queue_decision_for_its_sender(self):
         self.policy["reply_messages"] = True
         holder, waiter = self.create_session("holder"), self.create_session("waiter")

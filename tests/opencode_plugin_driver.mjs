@@ -7,6 +7,11 @@ import { pathToFileURL } from "node:url"
 const [pluginPath, directory] = process.argv.slice(2)
 const plugin = (await import(pathToFileURL(pluginPath).href)).default
 
+if (process.env.FAKE_OPENCODE_HEARTBEAT_MS) {
+  const interval = globalThis.setInterval
+  globalThis.setInterval = (callback, delay) => interval(callback, Math.min(delay, Number(process.env.FAKE_OPENCODE_HEARTBEAT_MS)))
+}
+
 const hooks = {}
 const record = { replies: [], prompts: [], mcp: {}, storage: {} }
 const queue = []

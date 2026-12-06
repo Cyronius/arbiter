@@ -264,7 +264,7 @@ export default {
         const root = rootOf(event.sessionID)
         const internal = injected.get(root)?.delete(event.prompt.text)
         const text = inboxText((await ask(event.sessionID, {
-          collect: true, settled: true, new_task: root === event.sessionID && !internal,
+          collect: true, settled: true, turn_started: root === event.sessionID, new_task: root === event.sessionID && !internal,
         }, BRIEF_MS)).inbox)
         if (text) event.prompt.text += "\n\n" + text
       } catch (error) {
@@ -276,9 +276,14 @@ export default {
       const root = rootOf(sessionID)
       if (delivery === "steer" && Date.now() - (checked.get(root) ?? 0) < 2_000) return
       checked.set(root, Date.now())
-      const out = await ask(root, { collect: true, turn_completed: active && root === sessionID && delivery === "queue" })
+      const out = await ask(root, { collect: true, turn_started: delivery === "steer",
+        turn_completed: active && root === sessionID && delivery === "queue" })
       const text = [inboxText(out.inbox), out.follow_up].filter(Boolean).join("\n\n")
       if (!text) return
+      await submitPrompt(root, text, delivery)
+    }
+
+    async function submitPrompt(root, text, delivery) {
       if (!injected.has(root)) injected.set(root, new Set())
       const prompts = injected.get(root)
       prompts.add(text)
@@ -288,6 +293,24 @@ export default {
       } catch (error) {
         if (delivery !== "steer") throw error
         await ctx.session.prompt({ sessionID: root, text, delivery: "queue" })
+      }
+    }
+
+    const pushing = new Set()
+    async function pushDirectMessage(root, entry) {
+      if (pushing.has(root)) return
+      pushing.add(root)
+      try {
+        const { message } = await ask(root, { existing: true, claim_message: true }, BRIEF_MS)
+        if (!message) return
+        try {
+          await submitPrompt(root, inboxText({ messages: [message] }), "steer")
+          await arbiter.action("ack_message", { session: entry.session, message: message.id }, BRIEF_MS)
+        } finally {
+          await ask(root, { existing: true, release_message: message.id }, BRIEF_MS)
+        }
+      } finally {
+        pushing.delete(root)
       }
     }
 
@@ -418,8 +441,11 @@ export default {
     }
     const beat = setInterval(() => {
       for (const [root, entry] of known) {
-        arbiter.action("heartbeat", { session: entry.session }, BRIEF_MS).catch((error) => {
+        arbiter.action("heartbeat", { session: entry.session }, BRIEF_MS).then(() => {
+          if (active) return pushDirectMessage(root, entry)
+        }).catch((error) => {
           if (/finished|unknown session/.test(error.message)) known.delete(root)
+          else if (!controller.signal.aborted) log("inbox check failed:", error.message)
         })
       }
     }, HEARTBEAT_MS)

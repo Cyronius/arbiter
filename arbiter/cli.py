@@ -143,7 +143,7 @@ def parser():
     m = sub.add_parser("message", help="Post a message to a session or the shared board")
     m.add_argument("text")
     session_option(m)
-    m.add_argument("--to")
+    m.add_argument("--to", help="Recipient session; omit to post on the shared board")
     m.add_argument("--topic", default="general")
     m.add_argument("--reply-to")
     a = sub.add_parser("ack", help="Acknowledge a message")

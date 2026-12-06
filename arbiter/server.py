@@ -19,7 +19,8 @@ from urllib.parse import parse_qs, urlsplit
 from . import bindings, operator, recovery, system, terminal, transcripts
 from .client import Client, board_location, read_connection, state_dir
 from .config import Config
-from .core import TERMINAL, Store
+from .core import TERMINAL, Store, message_recipients
+from .hook import inbox_text
 
 system_memory = system.memory
 if system.WINDOWS:
@@ -440,24 +441,62 @@ class Handler(BaseHTTPRequestHandler):
             self.server.next_login = time.monotonic() + 5
 
 
-def deliver_to_peer(store, message):
+def deliver_to_peer(store, message, recipient=None):
     """Use the binding's direct delivery when available, with the hook inbox as fallback."""
+    mid, sid = message["id"], recipient or message["to"]
+    coordination = message["from"] is not None or message["to"] is None
     with store.lock:
-        s = store.state["sessions"].get(message.get("to") or "")
-        if not s or s["state"] in TERMINAL or not s.get("external_id"):
+        s = store.state["sessions"].get(sid)
+        current = store.state["messages"].get(mid)
+        if not s or not current or not s.get("external_id") or bindings.mode_of(s) != "attached":
+            return message
+        if s["state"] in TERMINAL or (coordination and s["state"] != "running") or not store.message_unread(current, sid):
+            return message
+        deliver = bindings.peer_delivery(s.get("provider"), coordination=coordination)
+        if not deliver:
             return message
         session = dict(s)
-    deliver = bindings.peer_delivery(session.get("provider"))
-    if not deliver:
-        return message
+        sender = store.who(message["from"]) if message["from"] else "Arbiter board (operator)"
+        text = inbox_text({"messages": [dict(message, sender=sender)]}) if coordination else message["text"]
+        store.delivering_messages[mid, sid] = float("inf")
+        started_at = time.time()
     try:
-        via = deliver(session, message["text"])
-    except bindings.DeliveryUnavailable as exc:
-        return dict(message, delivery={"via": "inbox", "reason": str(exc)})
-    if not via:
+        via = deliver(session, text)
+        if via:
+            delivered = store.apply("peer_delivered", {"message": mid, "session": sid, "via": via, "started_at": started_at})
+            return dict(delivered, delivery={"via": via})
         return message
-    delivered = store.apply("peer_delivered", {"message": message["id"], "session": message["to"], "via": via})
-    return dict(delivered, delivery={"via": via})
+    except (bindings.DeliveryUnavailable, OSError, ValueError) as exc:
+        return dict(message, delivery={"via": "inbox", "reason": str(exc)})
+    finally:
+        with store.lock:
+            store.delivering_messages.pop((mid, sid), None)
+
+
+def push_message(store, stopping, message):
+    for recipient in message_recipients(message):
+        if stopping.is_set():
+            return
+        try:
+            deliver_to_peer(store, message, recipient)
+        except Exception as exc:
+            traceback.print_exception(exc, file=sys.stderr)
+
+
+def monitor_messages(store, stopping, cursor, unsent_groups=()):
+    """Push new coordination messages after commit, independent of recipient hooks."""
+    for message in unsent_groups:
+        push_message(store, stopping, message)
+    while not stopping.is_set():
+        for event in store.events(cursor):
+            if stopping.is_set():
+                return
+            cursor = event["id"]
+            message = event["data"]
+            if event["kind"] != "message.sent" or (message["to"] and message["from"] is None):
+                continue
+            push_message(store, stopping, message)
+        store.wait_for_change(cursor, 1)
 
 
 def refresh_context(server):
@@ -637,6 +676,12 @@ def serve_locked(args, directory):
     operator_thread.start()
     judge_thread = threading.Thread(target=operator.judge, args=(store, server.stopping), daemon=True)
     judge_thread.start()
+    with store.lock:
+        group_messages = [dict(m) for m in store.state["messages"].values() if "recipients" in m
+                          and any(store.message_unread(m, sid) for sid in m["recipients"])]
+        message_cursor = store.cursor()
+    message_thread = threading.Thread(target=monitor_messages, args=(store, server.stopping, message_cursor, group_messages), daemon=True)
+    message_thread.start()
     print(f"Arbiter listening at {url}", flush=True)
     if system.WINDOWS:
         print("Run `arbiter open` to sign in to the board.", flush=True)
@@ -665,6 +710,7 @@ def serve_locked(args, directory):
         context_thread.join()
         operator_thread.join(timeout=5)
         judge_thread.join(timeout=5)
+        message_thread.join()
         server.server_close()
         with store.lock:
             store.db.close()

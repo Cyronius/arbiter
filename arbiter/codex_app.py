@@ -222,6 +222,17 @@ def deliver_message(session, text):
     return "codex-" + deliver(session["external_id"], text)
 
 
+def deliver_coordination(session, text):
+    """Wake a loaded thread or join its active turn with external tool output."""
+    with Connection(timeout=3) as conn:
+        thread_id = session["external_id"]
+        if thread_id not in loaded_threads(conn):
+            raise CodexUnavailable("the conversation is not open in the shared Codex service")
+        conn.request("turn/start", {"threadId": thread_id, "input": [],
+                                    "toolOutput": {"name": "arbiter_message", "output": text, "retain": True}})
+    return "codex-external"
+
+
 class SharedHost:
     active = "conversation is open in the Codex app server"
     closed = "Codex closed the conversation"

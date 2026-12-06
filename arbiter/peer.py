@@ -120,3 +120,10 @@ def deliver_message(session, text):
         return None
     send(session["pid"], session["external_id"], text)
     return "peer"
+
+
+def deliver_coordination(session, text):
+    if not session.get("pid"):
+        return None
+    send(session["pid"], session["external_id"], text, sender="Arbiter relay")
+    return "peer"

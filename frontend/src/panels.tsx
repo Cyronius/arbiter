@@ -374,7 +374,9 @@ export function Approvals({entries, name, run, pending}: {entries: Approval[]; n
 }
 
 function MessageBody({message, name}: {message: Message; name: Name}) {
-  return <><strong>{message.from === 'arbiter' ? 'Arbiter operator' : name(message.from)}</strong><span className="destination"> to {message.to ? name(message.to) : 'all sessions'}</span>
+  const destination = message.to ? name(message.to)
+    : message.recipients === undefined || message.recipients.length ? 'all sessions' : 'the board';
+  return <><strong>{message.from === 'arbiter' ? 'Arbiter operator' : name(message.from)}</strong><span className="destination"> to {destination}</span>
     <p>{message.text}</p>
     {(message.topic && message.topic !== 'general' || message.reply_to) && <small>{[message.topic && message.topic !== 'general' && `#${message.topic}`, message.reply_to && 'Reply'].filter(Boolean).join(' · ')}</small>}</>;
 }

@@ -97,6 +97,7 @@ export interface Message {
   text: string;
   topic?: string;
   reply_to?: string;
+  recipients?: string[];
   acks?: string[];
 }
 
@@ -119,9 +120,11 @@ export interface OperatorSettings {
   provider: string;
   model: string;
   approve_inbox: boolean;
-  manage_resources: boolean;
+  request_updates: boolean;
+  promote_waiting: boolean;
   reply_messages: boolean;
   review_status: boolean;
+  idle_check_minutes?: number;
 }
 
 export interface OperatorPreset {

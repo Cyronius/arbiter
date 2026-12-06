@@ -1,8 +1,8 @@
 import {useState, type FormEvent, type ReactNode} from 'react';
 import {api, errorText, type AnswerMode, type AnswerSummary, type BoardSettings, type OperatorSettings, type SettingsValues} from './model';
 
-function operatorFields({provider, model, manage_resources, approve_inbox, reply_messages, review_status, instructions}: OperatorSettings): OperatorSettings {
-  return {provider, model, manage_resources, approve_inbox, reply_messages, review_status, instructions};
+function operatorFields({provider, model, request_updates, promote_waiting, approve_inbox, reply_messages, review_status, idle_check_minutes, instructions}: OperatorSettings): OperatorSettings {
+  return {provider, model, request_updates, promote_waiting, approve_inbox, reply_messages, review_status, idle_check_minutes, instructions};
 }
 
 function values(settings: BoardSettings): SettingsValues {
@@ -11,7 +11,8 @@ function values(settings: BoardSettings): SettingsValues {
 }
 
 const operatorOptions = [
-  ['manage_resources', 'Assist the queue', 'Ask holders for updates and promote waiting reservations.'],
+  ['request_updates', 'Ask holders for updates', 'Ask running holders to report progress when others are waiting for the same resources.'],
+  ['promote_waiting', 'Promote waiting reservations', 'Raise the priority of a waiting reservation after a short delay.'],
   ['approve_inbox', 'Review inbox read requests', 'Let the model decide which routine reads to approve.'],
   ['reply_messages', 'Reply to session messages', 'Review direct and broadcast messages and reply when useful.'],
   ['review_status', 'Review status changes', 'Flag significant changes in Operator decisions.'],
@@ -107,6 +108,11 @@ export function Settings({current, onSaved, children}: {current: BoardSettings; 
               onChange={e => edit({[key]: e.target.checked})}/>
               <span><strong>{label}</strong><small>{key === 'approve_inbox' && fields.auto_approve_inbox ?
                 'New requests are handled by the automatic inbox rule.' : help}</small></span></label>)}
+          {current.idle_check_minutes !== undefined && <label className="phase-field">Idle check after (minutes)
+            <input type="number" min={0} max={1440} step={1} value={fields.idle_check_minutes ?? 0} disabled={!fields.provider}
+              onChange={e => edit({idle_check_minutes: Number(e.target.value)})}/>
+            <small>Set to 0 to turn off idle checks.</small>
+          </label>}
           <label className="instructions">Custom instructions
             <textarea rows={3} maxLength={4000} disabled={!fields.provider} value={fields.instructions}
               placeholder="For example, prioritize short builds when several sessions are waiting."

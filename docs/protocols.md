@@ -20,6 +20,8 @@ Routine coordination uses the documented per-tool `mcp_servers.arbiter.tools.<to
 
 Checked `ThreadStartParams`, `ThreadResumeParams`, `TurnStartParams`, and `TurnSteerParams` against adapter payloads. In particular, steering requires `expectedTurnId` and thread resume requires `threadId`. The actual executable answered `initialize` successfully over stdio using a fresh temporary `CODEX_HOME`, then exited cleanly with no thread/model turn requested. The normal protected `.codex` directory could not be initialized from this development sandbox.
 
+For a targeted peer or scheduler message, Arbiter uses `turn/start` with empty `input` and `toolOutput` on threads already loaded in the shared app server. Codex can start a turn or queue the output in its active turn. The message appears as `functionCallOutput` with its sender in the text. An isolated Codex 0.174.0 app server emitted that item when a test message reached an idle thread. [Codex app-server turns](https://learn.chatgpt.com/docs/app-server#turns)
+
 ## Claude Code
 
 The [CLI reference](https://code.claude.com/docs/en/cli-reference) and [streaming input documentation](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode) expose persistent structured input/output. Arbiter uses `claude -p --input-format stream-json --output-format stream-json --verbose --permission-prompts host --permission-prompt-tool stdio --allowedTools <routine arbiter tools>` with a child-specific MCP configuration file (0600; token excluded from argv; removed on supervisor shutdown). Without `--permission-prompt-tool stdio`, `host` prompts were denied silently and never reached the board (found in a live run on 2026-11-17 with Claude Code 2.1.327).
@@ -28,7 +30,7 @@ The installed executable answered a `control_request` with subtype `initialize` 
 
 Incoming managed-session prompts are queued stream input. Arbiter does not claim that this interrupts an active tool or that delivery is immediate. A safe pause is confirmed only through the Arbiter MCP checkpoint tool.
 
-Arbiter can deliver operator messages directly to an attached Claude Code session through its per-session inbox socket. The hook inbox is the fallback. [Cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)
+Arbiter can deliver direct messages to an attached Claude Code session through its per-session inbox socket. Peer messages carry their sender and are subject to Claude's inbound controls. The hook inbox is the fallback when the socket is unavailable. [Cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)
 
 ## Existing sessions: lifecycle hooks
 
@@ -57,7 +59,7 @@ The first OpenCode 2.4.2 checks on 2026-11-29 used an isolated server with scrat
 - **Identity.** A session ID is `ses_` followed by 26 alphanumerics; OpenCode's schema promises only the `ses` prefix. `shell.hook("create.before")` receives `command`, `cwd`, `timeout`, `shell` and `env`, and nothing names the session, so the plugin names the conversation for a shell only when exactly one was just cleared to run that command. MCP calls carry the session in `_meta["ai.opencode/sessionID"]`, which the host token turns into a selector, never a credential.
 - **Attached forms.** With `ARBITER_OPENCODE_URL` and `OPENCODE_PASSWORD` set for an isolated OpenCode server, Arbiter answered a supported form through `POST /api/session/{sessionID}/form/{formID}/reply` and declined another through `DELETE /api/session/{sessionID}/form/{formID}`. When OpenCode answered first, Arbiter closed its pending approval. A real model used the OpenCode question tool and continued after Arbiter supplied a choice. A server without the local reply configuration leaves form answers in OpenCode.
 - **Managed sessions.** `opencode acp` answers `initialize` with protocol version 1 and `sessionCapabilities` for resume, fork, list, close and delete. `session/new` accepts Arbiter's stdio MCP server and returns the conversation ID. A managed `--once` session completed a real free-model turn. The supervisor also reports OpenCode's error when a provider is unavailable.
-- **Model turns.** A real root conversation called the Arbiter MCP report tool and the report reached its own session. An Arbiter message sent during a turn arrived by steering after a tool call. A message sent during a turn without a tool call arrived through the queue after the turn ended.
+- **Model turns.** A real root conversation called the Arbiter MCP report tool and the report reached its own session. An Arbiter message sent during a turn arrived by steering after a tool call. The plugin also checks for direct messages on its heartbeat and steers or queues them independently of OpenCode activity.
 - **Inline shell guard.** OpenCode reported a compound shell command as two entries in `permission.evaluate`'s `resources` array. With a 240-second wait budget, a real model turn held a shell command for 225 seconds and completed the tool call after the test reservation was released. Evicting the location stopped the plugin heartbeats.
 - **Remaining live checks.** MCP session identity for subagents, tool names in ACP permission requests, and cleanup on configuration reload.
 

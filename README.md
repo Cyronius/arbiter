@@ -269,7 +269,7 @@ After a wrapper dies, Arbiter keeps its reservation while tracked work survives.
 
 For repeatable commands, the operator can use `arbiter run --auto-retry` at launch. This records the command and allows two automatic retries across its attempt history. After an observed failure, the delays are 30 seconds and then two minutes. When a delay expires, normal scheduler admission applies. Use **Cancel retry** or `arbiter cancel-retry SESSION_ID` during backoff. Press Ctrl+C in the wrapper to stop a running job deliberately. Deliberate stops, unknown outcomes and confirmed OOM kills require a manual decision. On Linux, the wrapper classifies SIGKILL by checking the current boot’s kernel journal for an OOM victim record matching the command PID and invocation time. Cooperative exit-75 handoffs with `--preemptible --requeue` keep their own count on the same attempt.
 
-When a queued reservation is granted, Arbiter sends an inbox message to its session, or to the parent conversation for a job or hold. The waiting command proceeds automatically. Hook-connected conversations receive the message on their next hook.
+When a queued reservation is granted, Arbiter messages its session, or the parent conversation for a job or hold. The waiting command proceeds automatically.
 
 ### Using a session from a terminal
 
@@ -291,6 +291,8 @@ arbiter finish s_0123456789ab --safe --status 'Confirmed its processes stopped'
 arbiter events --after 100
 arbiter demo     # model-free walkthrough of contention, messaging, pause and resume
 ```
+
+Direct messages reach compatible conversations without waiting for a user prompt. Arbiter passes peer and scheduler messages to an open Codex app-server thread as external tool output, and to Claude Code through its cross-session inbox when available. An attached OpenCode plugin checks for direct messages on its heartbeat. Managed sessions receive messages through their supervisor. If the binding cannot accept a message, Arbiter keeps it in the inbox for the next hook or inbox read. The operator can send to everyone; that broadcast uses the same delivery path for each session open when the message was sent, including conversations that are idle between turns. A session message with no recipient goes to the shared board only and does not wake other sessions. One message ID tracks which recipients received it.
 
 For manual integrations, `register [--pid N]`, `reserve`, `heartbeat`, `report`, `inbox`, `checkpoint`, `release --reservation` and `finish` expose the protocol; `reserve --wait` and `checkpoint --safe --wait` block outside the model.
 
@@ -341,7 +343,7 @@ The tests cover contention, sharing and capacity, holds and ETAs, conversation f
 
 **Scheduler rules · No model required** controls the preferred reservation length, automatic approval of new routine Arbiter inbox reads, and **Preserve machine interactivity**. The latter delays new reservations when CPU usage exceeds the configured guard threshold or available RAM falls below the daemon's headroom. GPU and whole-machine jobs also wait when Linux DRM reports over 90% GPU utilization or VRAM use. Driver support varies. These are admission checks. A running job can still saturate the machine.
 
-**Operator · Requires a model** lets you choose a provider and independently enable queue assistance, inbox review, replies to session messages, and status reviews. The existing inbox review setting keeps its model-dependent behavior. Automatic inbox approval is a separate opt-in rule. Custom instructions guide the operator's choices for eligible events.
+**Operator · Requires a model** lets you choose a provider and independently enable holder updates, waiting-reservation promotion, inbox review, replies to session messages, and status reviews. The existing inbox review setting keeps its model-dependent behavior. Automatic inbox approval is a separate opt-in rule. Custom instructions guide the operator's choices for eligible events.
 
 **Saved operator presets** store a provider, model ID, enabled actions, and instructions by name on this machine. Add or update a preset, then choose **Save settings**. Loading a preset fills the operator fields for review. Scheduler rules are independent. Restoring configuration file defaults keeps the preset library.
 
@@ -360,9 +362,11 @@ instructions = "Ask for a status update when a short interactive job is waiting.
 provider = "pi"                 # "codex", "claude", "pi", or "command"
 model = "provider/model-id"     # Use the model ID understood by the selected CLI
 approve_inbox = true            # Single-call confirmations for Arbiter inbox reads
-manage_resources = true         # Request updates and make bounded queue priority adjustments
+request_updates = true          # Ask running holders for progress when others are waiting
+promote_waiting = true          # Make bounded queue priority adjustments for waiting reservations
 reply_messages = false          # Review direct-to-Arbiter and broadcast session messages
 review_status = false           # Flag important reports and session state changes
+idle_check_minutes = 0          # Set to 60 to offer a direct check-in after an hour of idle time
 ```
 
 The built-in providers use the local CLI's login. If you omit `model`, the CLI uses
@@ -370,7 +374,7 @@ its default. For another configured model runner, set `provider = "command"` and
 `command = ["/absolute/path/to/runner", "model-id"]`. Arbiter sends the prompt on
 stdin and expects a JSON object with `choice` (a candidate ID or null) and `reason`
 (a short string) on stdout. Use a trusted runner that only returns model text.
-Set `provider = ""` to turn off the operator. The daemon reloads these settings as
+Set **Idle check after** to give the operator a check-in candidate once an open conversation has been idle for that many minutes after a turn. Arbiter tracks turns separately from process heartbeats. It skips sessions awaiting a decision or running a tracked job, and sends at most one idle check per user task. Set `provider = ""` to turn off the operator. The daemon reloads these settings as
 part of its regular config refresh.
 
 The model sees candidate IDs, resource names, priorities, and wait times. Enabling message or status review also supplies excerpts from the corresponding events. Arbiter

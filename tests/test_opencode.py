@@ -362,6 +362,21 @@ class PluginTests(unittest.TestCase):
         return {s["external_id"]: s for s in self.store.snapshot()["sessions"].values() if s.get("provider") == "opencode"}
 
     # Traces: AGENT-OPENCODE-PLUGIN
+    def test_heartbeat_delivers_messages_without_a_provider_event(self):
+        step = self.drive({"FAKE_OPENCODE_HEARTBEAT_MS": "100"})
+        step(do="event", type="session.created", data={"sessionID": SES})
+        sid = self.sessions()[SES]["id"]
+        broadcast = self.store.apply("operator_message", {"text": "For all sessions"})
+        message = self.store.apply("operator_message", {"to": sid, "text": "For the idle session"})
+        with self.store.changed:
+            self.assertTrue(self.store.changed.wait_for(lambda: sid in self.store.state["messages"][message["id"]]["acks"], timeout=3))
+        group_prompt, direct_prompt = step(do="record")["prompts"]
+        self.assertIn("For all sessions", group_prompt["text"])
+        self.assertIn("For the idle session", direct_prompt["text"])
+        self.assertEqual(self.store.snapshot()["messages"][broadcast["id"]]["acks"], [sid])
+        self.assertFalse(self.store.inbox(sid)["messages"])
+        step(do="stop")
+
     def test_an_attached_conversation_is_guarded_brokered_and_ended(self):
         step = self.drive()
         record = step(do="record")
